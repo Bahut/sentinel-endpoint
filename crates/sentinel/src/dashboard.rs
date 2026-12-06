@@ -4,7 +4,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::{
     layout::{Constraint, Layout},
     style::{Color, Style},
-    widgets::{Block, Paragraph},
+    widgets::{Block, Paragraph, Tabs},
 };
 use std::{
     path::{Path, PathBuf},
@@ -17,6 +17,7 @@ const VIEWS: &[&str] = &[
     "Privacy",
     "Scanner",
     "Threat history",
+    "Incidents",
     "Quarantine",
     "Network",
     "Processes",
@@ -45,6 +46,7 @@ fn content(view: usize, state: &Path) -> Result<Vec<String>> {
                 lines
             }
         }
+        "Incidents" => crate::incidents::report(state)?,
         "Quarantine" => {
             let mut lines = scan::list(state)?;
             lines.push("CLI: sentinel quarantine restore <id> <destination> --confirm".into());
@@ -115,10 +117,12 @@ fn draw(
                 refreshed = Instant::now();
             }
         }
-        if matches!(VIEWS[view], "Overview" | "Scanner" | "Privacy")
-            && refreshed.elapsed() >= Duration::from_secs(15)
-            && !waiting
-        {
+        let interval = match VIEWS[view] {
+            "Health" => 5,
+            "Overview" | "Scanner" | "Privacy" | "Network" | "Incidents" | "Threat history" => 15,
+            _ => u64::MAX,
+        };
+        if refreshed.elapsed() >= Duration::from_secs(interval) && !waiting {
             refresh = true;
         }
         if refresh && !waiting {
@@ -127,8 +131,9 @@ fn draw(
             waiting = true;
         }
         terminal.draw(|frame| {
-            let [title, body, footer] = Layout::vertical([
-                Constraint::Length(2),
+            let [title, tabs, body, footer] = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Length(1),
                 Constraint::Min(1),
                 Constraint::Length(1),
             ])
@@ -137,6 +142,14 @@ fn draw(
             frame.render_widget(
                 Paragraph::new(position).style(Style::default().fg(Color::Cyan)),
                 title,
+            );
+            let start = view.saturating_sub(1);
+            let visible_tabs = VIEWS.iter().skip(start).take(4).copied();
+            frame.render_widget(
+                Tabs::new(visible_tabs)
+                    .select(view - start)
+                    .highlight_style(Style::default().fg(Color::Black).bg(Color::Cyan)),
+                tabs,
             );
             let visible = if waiting && lines.is_empty() {
                 "Reading real host data…".into()
@@ -150,7 +163,7 @@ fn draw(
                 body,
             );
             frame.render_widget(
-                Paragraph::new("←/→ view  ↑/↓ scroll  h/l pan  r refresh  q quit"),
+                Paragraph::new("Tab/←/→ view  ↑/↓ scroll  h/l pan  r refresh  q quit"),
                 footer,
             );
         })?;
@@ -165,9 +178,9 @@ fn draw(
         }
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
-            KeyCode::Left | KeyCode::Right => {
+            KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab => {
                 view = (view
-                    + if key.code == KeyCode::Left {
+                    + if matches!(key.code, KeyCode::Left | KeyCode::BackTab) {
                         VIEWS.len() - 1
                     } else {
                         1

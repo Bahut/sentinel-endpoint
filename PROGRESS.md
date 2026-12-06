@@ -9,6 +9,8 @@ Direktori proyek: `~/sentinel`. Rustup stable tersedia di `~/.cargo/bin`.
 - `cargo-audit` 0.23.0 memeriksa 134 dependensi lockfile terhadap 1.617 advisory RustSec tanpa melaporkan temuan. Arsip biner resmi pembantu audit diverifikasi dengan SHA-256 sebelum dijalankan.
 - `sentinel incidents` dan kolektor menggabungkan autentikasi SSH, listener baru dibanding baseline, peer watchlist, executable sementara/terhapus, dan perubahan persistensi. Uji fixture mencakup korelasi alamat serta jendela waktu dan membedakan `SYN-SENT` dari arah koneksi yang tidak diketahui. Sinyal tidak memicu tindakan otomatis.
 - Diagnostik menambahkan delta swap/OOM hanya dalam boot yang sama dan penanda shutdown dari jurnal PID 1. Tidak adanya penanda tetap dianggap bukti yang tidak lengkap; rekomendasi mengaitkan PSI, swap, dan jurnal tanpa mengklaim penyebab pasti.
+- Kolektor mengurangi penulisan heartbeat dan polling mount, memulihkan watch bila inode direktori berganti, serta mengulang scan ketika lock dipakai tindakan manual. Deduplikasi hanya memakai hasil bersih pada identitas file yang sama; tidak dipakai pada media lepas atau saat YARA aktif dan direset saat versi scanner/database berubah.
+- Dashboard Ratatui menampilkan tab keyboard, tampilan Insiden, serta pembaruan otomatis untuk metrik kesehatan dan status.
 
 ## 0.2 — Active Endpoint Protection
 
