@@ -37,6 +37,8 @@ pub struct Sample {
     pub swap_pages: Option<u64>,
     pub oom: Option<u64>,
     pub temp_mc: Option<i64>,
+    pub cpu_package_mc: Option<i64>,
+    pub nvme_composite_mc: Option<i64>,
     pub blocked: Vec<(u64, String)>,
     pub disks: BTreeMap<String, Disk>,
     pub battery: Option<Battery>,
@@ -126,6 +128,8 @@ pub fn parse_sample(line: &str) -> Option<Sample> {
         .flatten()
         .filter_map(|z| z["temperature_millidegrees_c"].as_i64())
         .max();
+    s.cpu_package_mc = v["hwmon_temperatures"]["cpu_package"].as_i64();
+    s.nvme_composite_mc = v["hwmon_temperatures"]["nvme_composite"].as_i64();
     s.blocked = v["blocked_processes"]
         .as_array()
         .into_iter()
@@ -653,6 +657,17 @@ fn percent(value: Option<f64>) -> String {
     value.map_or("n/a".into(), |p| format!("{p:.0}%"))
 }
 
+fn device_temperatures(sample: &Sample) -> String {
+    let temp = |value: Option<i64>| {
+        value.map_or("n/a".into(), |mc| format!("{:.1} °C", mc as f64 / 1000.0))
+    };
+    format!(
+        "Suhu hwmon (maks): paket CPU {} | komposit NVMe {}",
+        temp(sample.cpu_package_mc),
+        temp(sample.nvme_composite_mc),
+    )
+}
+
 pub fn render(head: &Header, ctx: &Context) -> Vec<String> {
     let mut out = vec![format!("=== {} ===", head.title)];
     out.push(match head.incident_ts {
@@ -674,6 +689,7 @@ pub fn render(head: &Header, ctx: &Context) -> Vec<String> {
                 last.and_then(|r| r.disk_busy).map_or("n/a".into(), |b| format!("{b:.0}%")),
                 s.temp_mc.map_or("n/a".into(), |t| format!("{:.1} °C", t as f64 / 1000.0)),
             ));
+            out.push(format!("  {}", device_temperatures(s)));
             out.push(format!(
                 "  PSI avg10: cpu {} | mem some {}/full {} | io some {}/full {} | GPU: runtime {} (utilisasi/VRAM/suhu GPU tidak tersedia pada driver ini)",
                 percent(s.psi.get("cpu").and_then(|p| p.0)),
@@ -1086,7 +1102,7 @@ fn row(name: &str, values: &[f64], max: Option<f64>, unit: &str) -> String {
     let hi = values.iter().copied().fold(f64::MIN, f64::max);
     let lo = values.iter().copied().fold(f64::MAX, f64::min);
     format!(
-        "{name:<12} {} sekarang {:.1}{unit} (min {lo:.1}, maks {hi:.1})",
+        "{name:<12} {} terakhir terukur {:.1}{unit} (min {lo:.1}, maks {hi:.1})",
         spark(values, max),
         values.last().copied().unwrap_or(0.0)
     )
@@ -1162,6 +1178,7 @@ pub fn performance(state: &Path) -> Vec<String> {
         ));
     }
     if let Some(s) = samples.last() {
+        out.push(device_temperatures(s));
         out.push("Proses terbesar (RSS, sampel terakhir):".into());
         out.extend(
             s.rss

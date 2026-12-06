@@ -144,6 +144,7 @@ pub fn snapshot() -> Value {
         "vmstat": vmstat(),
         "power_supplies": power_supplies(Path::new("/sys/class/power_supply")),
         "thermal_zones": thermal_zones(),
+        "hwmon_temperatures": hwmon_temperatures(),
         "nvidia_runtime": nvidia_runtime(),
         "largest_rss_processes": rss_sample(),
         "cpu_count": unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) },
@@ -238,6 +239,32 @@ fn thermal_zones() -> Vec<Value> {
             let path = zone.path();
             json!({"type": read(path.join("type")), "temperature_millidegrees_c": number(&path, "temp")})
         }).collect()
+}
+
+fn hwmon_temperatures() -> BTreeMap<&'static str, i64> {
+    let mut temperatures = BTreeMap::<_, i64>::new();
+    for entry in fs::read_dir("/sys/class/hwmon")
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let path = entry.path();
+        let metric = match (
+            read(path.join("name")).as_deref(),
+            read(path.join("temp1_label")).as_deref(),
+        ) {
+            (Some("coretemp"), Some(label)) if label.starts_with("Package id ") => "cpu_package",
+            (Some("nvme"), Some("Composite")) => "nvme_composite",
+            _ => continue,
+        };
+        if let Some(value) = number(&path, "temp1_input") {
+            temperatures
+                .entry(metric)
+                .and_modify(|max| *max = (*max).max(value))
+                .or_insert(value);
+        }
+    }
+    temperatures
 }
 
 fn number(path: &Path, key: &str) -> Option<i64> {
