@@ -29,3 +29,9 @@ Use one Rust workspace with independently tested modules. Privileged actions req
 1. Timer sistem (DynamicUser) mengekspor telemetri ke jurnal; kolektor sesi tetap sumber utama.
 2. `diagnosis.rs`: aturan murni berbasis ambang dan klasifikasi jurnal, hipotesis berperingkat dengan label dasar bukti, keterbatasan eksplisit.
 3. Tab Performance, insiden performa, uji stabilitas dan keterbatasan penyimpanan. Reboot, USB, kamera/mikrofon, screen share hanya dengan persetujuan/perangkat.
+
+## 0.5 — Modern Desktop GUI
+
+1. Pisahkan build desktop Tauri 2 dari build kolektor. GUI memakai modul Rust yang sama dan membaca state v0.4.0 tanpa menjalankan atau menghentikan layanan.
+2. Model baca terstruktur untuk sembilan halaman; gunakan log dan telemetri yang ada. IPC lokal, tanpa shell, tanpa konten remote. Pilih jalur tulis melalui dialog native dan konfirmasi tindakan sensitif di sisi Rust; otorisasi firewall tetap pada polkit.
+3. Uji frontend, IPC dan aplikasi produksi di Hyprland; ukur CPU/RAM secara langsung. Peluncur desktop terpisah dari layanan. Instalasi dependensi sistem, deployment, dan tag menunggu persetujuan serta hasil verifikasi.

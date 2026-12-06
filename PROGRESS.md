@@ -2,6 +2,11 @@
 
 Direktori proyek: `~/sentinel`. Rustup stable tersedia di `~/.cargo/bin`.
 
+## 0.5 — Modern Desktop GUI (dalam pengembangan)
+
+- Host: Fedora 44, Hyprland 0.56.2/Wayland, Node 22.23.1, Rust 1.100.1. WebKitGTK 4.1 runtime ada; header pengembangan GTK/WebKitGTK belum terpasang. Belum ada perubahan layanan terpasang.
+- Backend v0.4.0 kini dapat dipakai bersama oleh CLI dan GUI sebagai library Rust. Model baca membedakan kolektor putus, dukungan sensor, dan pengukuran yang hilang. Fixture model desktop, Clippy dan tes workspace lulus.
+
 ## Rilis v0.4.0 — Advanced System Diagnostics and Reliability
 
 **Terpasang dan terverifikasi, 7 Desember 2026.** Biner kolektor pengguna dan sampler sistem diganti atomik dengan build terverifikasi; keduanya melaporkan `0.4.0` dan cocok dengan SHA-256 biner yang diuji. Unit, drop-in konfigurasi pengguna, dan isi log keamanan yang sudah ada diverifikasi tetap utuh. MAC policy aktif; firewalld, clamd, clamonacc, dan FreshClam aktif.

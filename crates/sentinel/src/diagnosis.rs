@@ -16,7 +16,7 @@ pub struct Disk {
     pub io_ms: u64,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct Battery {
     pub capacity: Option<i64>,
     pub status: Option<String>,
@@ -60,7 +60,7 @@ fn psi(text: &str) -> (Option<f64>, Option<f64>) {
     (avg("some"), avg("full"))
 }
 
-fn used_percent(values: Option<(u64, u64)>) -> Option<f64> {
+pub(crate) fn used_percent(values: Option<(u64, u64)>) -> Option<f64> {
     let (total, free) = values?;
     (total > 0 && free <= total).then(|| 100.0 * (total - free) as f64 / total as f64)
 }
@@ -810,6 +810,10 @@ fn boots() -> Vec<(i64, String, u64, u64)> {
 }
 
 pub fn journal_samples(index: &str) -> Result<Vec<Sample>, String> {
+    journal_samples_limited(index, 3000)
+}
+
+pub(crate) fn journal_samples_limited(index: &str, limit: usize) -> Result<Vec<Sample>, String> {
     let text = host::text(
         "/usr/bin/journalctl",
         &[
@@ -820,7 +824,7 @@ pub fn journal_samples(index: &str) -> Result<Vec<Sample>, String> {
             "-o",
             "cat",
             "--no-pager",
-            "--lines=3000",
+            &format!("--lines={limit}"),
         ],
         10,
     )
@@ -831,7 +835,7 @@ pub fn journal_samples(index: &str) -> Result<Vec<Sample>, String> {
         .collect())
 }
 
-fn merge(mut a: Vec<Sample>, boot: &str) -> Vec<Sample> {
+pub(crate) fn merge(mut a: Vec<Sample>, boot: &str) -> Vec<Sample> {
     a.retain(|s| s.boot == boot);
     a.sort_by_key(|s| s.ts);
     a.dedup_by_key(|s| s.ts);

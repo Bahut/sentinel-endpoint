@@ -105,7 +105,7 @@ pub fn report(state: &Path) -> Vec<String> {
     lines
 }
 
-fn daily_header(path: &Path) -> Option<(u32, u64)> {
+pub(crate) fn daily_header(path: &Path) -> Option<(u32, u64)> {
     let mut header = [0_u8; 512];
     fs::File::open(path).ok()?.read_exact(&mut header).ok()?;
     let text = std::str::from_utf8(&header).ok()?;
@@ -116,6 +116,35 @@ fn daily_header(path: &Path) -> Option<(u32, u64)> {
     let version = fields.nth(1)?.parse().ok()?;
     let timestamp = fields.nth(5)?.trim().parse().ok()?;
     Some((version, timestamp))
+}
+
+pub fn doctor() -> Vec<String> {
+    let mut lines = [
+        "pw-dump",
+        "ss",
+        "journalctl",
+        "notify-send",
+        "clamscan",
+        "clamdscan",
+        "clamonacc",
+        "freshclam",
+        "yara",
+        "firewall-cmd",
+        "nvidia-smi",
+    ]
+    .into_iter()
+    .map(|tool| {
+        let found = ["/usr/bin", "/usr/sbin"]
+            .iter()
+            .any(|directory| Path::new(directory).join(tool).is_file());
+        format!(
+            "{tool}: {}",
+            if found { "installed" } else { "unavailable" }
+        )
+    })
+    .collect::<Vec<_>>();
+    lines.push("GPU metrics depend on the loaded driver. Journal and process coverage depend on permissions.".into());
+    lines
 }
 
 fn units(user: bool, names: &[&str]) -> Vec<String> {

@@ -1,17 +1,9 @@
-mod dashboard;
-mod diagnosis;
-mod health;
-mod host;
-mod incidents;
-mod integrity;
-mod network;
-mod privacy;
-mod scan;
-mod service;
-mod status;
-
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use sentinel::{
+    dashboard, diagnosis, health, host, incidents, integrity, network, privacy, scan, service,
+    status,
+};
 
 #[derive(Parser)]
 #[command(version, about = "SENTINEL local endpoint security")]
@@ -141,7 +133,7 @@ fn main() -> Result<()> {
     }
     let lines = match command {
         Action::Status => status::report(&host::state()?),
-        Action::Doctor => doctor(),
+        Action::Doctor => status::doctor(),
         Action::Dashboard => return dashboard::run(host::state()?),
         Action::Health => health::report(),
         Action::Processes => health::processes(),
@@ -297,33 +289,4 @@ fn main() -> Result<()> {
     };
     println!("{}", lines.join("\n"));
     Ok(())
-}
-
-fn doctor() -> Vec<String> {
-    let mut lines = [
-        "pw-dump",
-        "ss",
-        "journalctl",
-        "notify-send",
-        "clamscan",
-        "clamdscan",
-        "clamonacc",
-        "freshclam",
-        "yara",
-        "firewall-cmd",
-        "nvidia-smi",
-    ]
-    .into_iter()
-    .map(|tool| {
-        let found = ["/usr/bin", "/usr/sbin"]
-            .iter()
-            .any(|directory| std::path::Path::new(directory).join(tool).is_file());
-        format!(
-            "{tool}: {}",
-            if found { "installed" } else { "unavailable" }
-        )
-    })
-    .collect::<Vec<_>>();
-    lines.push("GPU metrics depend on the loaded driver. Journal and process coverage depend on permissions.".into());
-    lines
 }

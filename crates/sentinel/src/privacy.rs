@@ -15,14 +15,15 @@ use std::{
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct Observation {
-    kind: &'static str,
-    evidence: &'static str,
-    pid: Option<u32>,
-    executable: Option<PathBuf>,
-    source: String,
-    application_label: Option<String>,
+    pub kind: &'static str,
+    pub evidence: &'static str,
+    pub pid: Option<u32>,
+    pub executable: Option<PathBuf>,
+    pub source: String,
+    pub application_label: Option<String>,
 }
 
+#[derive(Serialize)]
 pub struct Snapshot {
     pub observations: BTreeSet<Observation>,
     pub graph_status: String,
