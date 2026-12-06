@@ -8,6 +8,8 @@ Direktori proyek: `~/sentinel`. Rustup stable tersedia di `~/.cargo/bin`.
 - Backend v0.4.0 kini dapat dipakai bersama oleh CLI dan GUI sebagai library Rust. Model baca membedakan kolektor putus, dukungan sensor, dan pengukuran yang hilang. Fixture model desktop, Clippy dan tes workspace lulus.
 - Aksi backend memakai scanner, vault, dan daftar tepercaya yang sama. Pemindaian desktop melepas kunci antarberkas; ekspor memfilter log terbaru dan menolak penimpaan. Tes fixture izin path/ekspor/daftar tepercaya, 40 tes unit, tes loopback, dan tiga integrasi antivirus host lulus.
 - Frontend React/TypeScript, Tailwind, Lucide dan uPlot menyediakan sembilan halaman. Tiga tes Playwright pada build produksi frontend lulus, termasuk viewport 360 px, status tanpa IPC, data sensor kosong, serta kontrak aksi. `npm audit` tidak menemukan advisory; 193 tanda tangan registry terverifikasi. Fixture Playwright tidak digunakan oleh aplikasi produksi.
+- Tauri membatasi capability pada tiga perintah aplikasi dan listener invalidasi lokal. Navigasi remote, jendela baru, shell, dan IPC plugin file/dialog tidak diizinkan. Dialog pemilihan dan konfirmasi berjalan dari Rust. Tes payload IPC/capability dan asal navigasi lulus; Clippy native dengan fitur tray opsional lulus. Build memakai header RPM Fedora bertanda tangan yang diekstrak di direktori sementara tanpa instalasi sistem. Peluncur lolos `desktop-file-validate`.
+- RustSec: lockfile CLI tanpa temuan; lockfile desktop tanpa advisory kerentanan, dengan satu peringatan transitive `chrono` tidak terpelihara (RUSTSEC-2026-0543, tidak muncul di pohon dependensi Linux aktif). Uji runtime Hyprland dan pengukuran GUI produksi menyusul sebelum deployment.
 
 ## Rilis v0.4.0 — Advanced System Diagnostics and Reliability
 

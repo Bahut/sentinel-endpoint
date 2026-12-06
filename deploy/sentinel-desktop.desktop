@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=SENTINEL
+GenericName=Pemantau keamanan endpoint
+Comment=Lihat proteksi, privasi, dan diagnostik lokal
+Exec=sentinel-desktop
+TryExec=sentinel-desktop
+Icon=sentinel-desktop
+Terminal=false
+Categories=System;Security;
+StartupNotify=true

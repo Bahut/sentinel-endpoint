@@ -1,0 +1,21 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "SENTINEL",
+  "version": "0.5.0",
+  "identifier": "id.sentinel.desktop",
+  "build": { "beforeBuildCommand": "npm run build", "frontendDist": "../dist" },
+  "app": {
+    "windows": [{
+      "label": "main", "title": "SENTINEL", "width": 1180, "height": 780,
+      "minWidth": 440, "minHeight": 520, "create": false, "devtools": false
+    }],
+    "security": {
+      "capabilities": ["sentinel-main"],
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    }
+  },
+  "bundle": {
+    "active": true, "targets": ["rpm"], "category": "Utility",
+    "icon": ["icons/icon.png"]
+  }
+}

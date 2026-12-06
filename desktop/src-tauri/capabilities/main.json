@@ -1,0 +1,7 @@
+{
+  "identifier": "sentinel-main",
+  "description": "Local SENTINEL window and data invalidation; no plugin filesystem, shell, dialog or network IPC.",
+  "local": true,
+  "windows": ["main"],
+  "permissions": ["allow-read-view", "allow-perform-action", "allow-scan-target", "core:event:allow-listen", "core:event:allow-unlisten"]
+}
