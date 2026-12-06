@@ -10,6 +10,14 @@ Restart=on-failure
 RestartSec=15s
 TimeoutStopSec=55s
 NoNewPrivileges=yes
+# Hanya opsi seccomp/NNP: opsi Protect* berbasis mount membuat root tampak sebagai nobody
+# di user manager dan menggagalkan pemeriksaan kepemilikan konfigurasi clamd.
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+SystemCallFilter=~@mount @reboot @swap @obsolete @debug @raw-io
 UMask=0077
 Nice=10
 CPUWeight=20
