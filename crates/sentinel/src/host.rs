@@ -318,6 +318,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn telemetry_storage_stays_bounded_and_the_tail_is_the_newest_data() {
+        let work = tempfile::tempdir().unwrap();
+        for n in 0..3500 {
+            record(
+                work.path(),
+                "telemetry.jsonl",
+                serde_json::json!({"n": n, "pad": "x".repeat(900)}),
+            )
+            .unwrap();
+        }
+        let size = |name: &str| fs::metadata(work.path().join(name)).map_or(0, |m| m.len());
+        assert!(
+            size("telemetry.jsonl") + size("telemetry.previous.jsonl") <= 2 * 1024 * 1024 + 4096
+        );
+        assert!(!work.path().join("events-archive").exists());
+        let tail = history_tail(work.path(), "telemetry.jsonl", 3).unwrap();
+        assert!(tail.last().unwrap().contains("\"n\":3499"));
+        assert_eq!(tail.len(), 3);
+    }
+
+    #[test]
     fn private_state_rejects_symlink_ancestors_and_hard_links() {
         let work = tempfile::tempdir().unwrap();
         let folder = work.path().join("owned");

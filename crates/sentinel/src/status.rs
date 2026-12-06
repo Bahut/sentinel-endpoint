@@ -85,6 +85,21 @@ pub fn report(state: &Path) -> Vec<String> {
     lines.push(format!(
         "Fanotify: {mode}; a running unit alone does not verify every mark."
     ));
+    let size = |p: &Path| {
+        walkdir::WalkDir::new(p)
+            .follow_links(false)
+            .max_depth(4)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.metadata().ok().filter(|m| m.is_file()).map(|m| m.len()))
+            .sum::<u64>()
+    };
+    lines.push(format!(
+        "Penyimpanan state: {} KiB total (telemetri dibatasi ±2 MiB; arsip event {} KiB tidak dihapus otomatis, karantina {} KiB)",
+        size(state) / 1024,
+        size(&state.join("events-archive")) / 1024,
+        size(&state.join("quarantine")) / 1024
+    ));
     lines.push(String::new());
     lines.extend(crate::health::summary());
     lines
