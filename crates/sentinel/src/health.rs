@@ -69,11 +69,22 @@ pub fn snapshot() -> Value {
         "load_average": read("/proc/loadavg"),
         "memory": selected("/proc/meminfo", &["MemTotal:", "MemAvailable:", "SwapTotal:", "SwapFree:"]),
         "pressure": pressure,
+        "vmstat": vmstat(),
         "power_supplies": power_supplies(Path::new("/sys/class/power_supply")),
         "thermal_zones": thermal_zones(),
         "nvidia_runtime": nvidia_runtime(),
         "largest_rss_processes": rss_sample(),
     })
+}
+
+fn vmstat() -> BTreeMap<String, u64> {
+    selected("/proc/vmstat", &["pswpin ", "pswpout ", "oom_kill "])
+        .iter()
+        .filter_map(|line| {
+            let (name, value) = line.split_once(' ')?;
+            Some((name.to_owned(), value.trim().parse().ok()?))
+        })
+        .collect()
 }
 
 fn thermal_zones() -> Vec<Value> {
@@ -143,6 +154,51 @@ struct PressureSample {
     timestamp_epoch: u64,
     #[serde(default)]
     pressure: BTreeMap<String, Option<String>>,
+    #[serde(default)]
+    vmstat: BTreeMap<String, u64>,
+}
+
+fn counter_evidence(samples: &[PressureSample], boot: &str) -> Vec<String> {
+    let boot_samples = samples
+        .iter()
+        .filter(|sample| {
+            sample
+                .boot_id
+                .as_deref()
+                .is_some_and(|id| id.replace('-', "") == boot)
+        })
+        .collect::<Vec<_>>();
+    let mut lines = Vec::new();
+    let mut fastest = None;
+    let mut oom = 0u64;
+    for pair in boot_samples.windows(2) {
+        let before = pair[0];
+        let after = pair[1];
+        let elapsed = after.timestamp_epoch.saturating_sub(before.timestamp_epoch);
+        if !(1..=150).contains(&elapsed) {
+            continue;
+        }
+        let delta = |name| {
+            after
+                .vmstat
+                .get(name)?
+                .checked_sub(*before.vmstat.get(name)?)
+        };
+        oom = oom.saturating_add(delta("oom_kill").unwrap_or(0));
+        if let (Some(input), Some(output)) = (delta("pswpin"), delta("pswpout")) {
+            let rate = input.saturating_add(output) / elapsed;
+            if rate >= 256 && fastest.is_none_or(|(peak, _, _, _)| rate > peak) {
+                fastest = Some((rate, input, output, elapsed));
+            }
+        }
+    }
+    if oom > 0 {
+        lines.push(format!("Kernel OOM counter increased by {oom} across retained samples; check OOM journal entries and the affected process or cgroup."));
+    }
+    if let Some((rate, input, output, seconds)) = fastest {
+        lines.push(format!("Observed swap activity: {rate} pages/s ({input} in, {output} out over {seconds}s). Compare with memory and I/O PSI before attributing a freeze to swap."));
+    }
+    lines
 }
 
 fn pressure_evidence(samples: &[PressureSample], boot: &str) -> Vec<String> {
@@ -213,7 +269,8 @@ pub fn pressure_diagnosis(state: &Path, previous: bool) -> Vec<String> {
         .iter()
         .filter_map(|line| serde_json::from_str(line).ok())
         .collect::<Vec<_>>();
-    let evidence = pressure_evidence(&samples, &boot);
+    let mut evidence = pressure_evidence(&samples, &boot);
+    evidence.extend(counter_evidence(&samples, &boot));
     if evidence.is_empty() {
         vec!["No repeated PSI threshold crossings among retained samples for this boot; coverage may be sparse.".into()]
     } else {
@@ -474,11 +531,28 @@ pub fn diagnose(previous: bool) -> anyhow::Result<Vec<String>> {
         "--boot",
         boot,
         "--grep=(?i)out of memory|oom-kill:|nvrm: xid|nouveau|i915|i/o error|blocked for more than|throttl",
-    ])?;
-    let mut lines = vec![format!(
+    ]);
+    let mut lines = Vec::new();
+    if previous {
+        lines.push(
+            match host::journal(&["--boot", "-1", "--lines=80", "_PID=1"]) {
+                Ok(entries) => shutdown_evidence(&entries),
+                Err(error) => format!("Previous shutdown state unavailable: {error}"),
+            },
+        );
+    }
+    let entries = match entries {
+        Ok(entries) => entries,
+        Err(error) => {
+            lines.push(format!("Kernel journal evidence unavailable: {error}"));
+            return Ok(lines);
+        }
+    };
+    lines.push(format!(
         "Boot {boot}: {} visible candidate kernel records (up to 350 matches; gaps possible).",
         entries.len()
-    )];
+    ));
+    let initial_lines = lines.len();
     for entry in &entries {
         let Some(message) = entry.message.as_str() else {
             continue;
@@ -491,13 +565,32 @@ pub fn diagnose(previous: bool) -> anyhow::Result<Vec<String>> {
             ));
         }
     }
-    if lines.len() == 1 {
+    if lines.len() == initial_lines {
         lines.push(
             "No matching evidence in this sample; a freeze or another cause remains possible."
                 .into(),
         );
     }
     Ok(lines)
+}
+
+fn shutdown_evidence(entries: &[host::JournalEntry]) -> String {
+    let marker = entries.iter().rev().find(|entry| {
+        entry.message.as_str().is_some_and(|message| {
+            [
+                "Reached target System Shutdown",
+                "Reached target System Power Off",
+                "Reached target System Reboot",
+                "Shutting down.",
+            ]
+            .iter()
+            .any(|prefix| message.starts_with(prefix))
+        })
+    });
+    match marker {
+        Some(entry) => format!("Previous boot: shutdown sequence recorded at {}. This does not establish how the hardware powered off.", host::journal_time(entry)),
+        None => "Previous boot: no orderly-shutdown marker in the visible sample. An abrupt shutdown or missing journal records are both possible.".into(),
+    }
 }
 
 fn classify(message: &str) -> Option<(&'static str, &'static str)> {
@@ -546,6 +639,7 @@ mod tests {
                 "io".into(),
                 Some("some avg10=35.00\nfull avg10=12.00".into()),
             )]),
+            vmstat: BTreeMap::new(),
         };
         assert!(
             pressure_evidence(&[sample("abc-def", 10), sample("aaa-bbb", 70)], "abcdef").is_empty()
@@ -557,6 +651,37 @@ mod tests {
         assert!(
             pressure_evidence(&[sample("abc-def", 10), sample("abc-def", 70)], "abcdef")[0]
                 .contains("io pressure")
+        );
+    }
+
+    #[test]
+    fn vm_counters_do_not_correlate_across_boots_or_after_reset() {
+        let sample = |boot: &str, time, swap, oom| PressureSample {
+            boot_id: Some(boot.into()),
+            timestamp_epoch: time,
+            pressure: BTreeMap::new(),
+            vmstat: BTreeMap::from([
+                ("pswpin".into(), swap),
+                ("pswpout".into(), 0),
+                ("oom_kill".into(), oom),
+            ]),
+        };
+        let report = counter_evidence(
+            &[
+                sample("aaa", 1, 0, 1),
+                sample("aaa", 61, 18000, 2),
+                sample("bbb", 121, 70000, 9),
+            ],
+            "aaa",
+        );
+        assert!(report.iter().any(|line| line.contains("300 pages/s")));
+        assert!(report.iter().any(|line| line.contains("increased by 1")));
+        assert!(
+            counter_evidence(
+                &[sample("aaa", 1, 50000, 2), sample("aaa", 61, 20, 1)],
+                "aaa"
+            )
+            .is_empty()
         );
     }
 
