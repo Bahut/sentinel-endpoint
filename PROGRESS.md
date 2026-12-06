@@ -26,6 +26,9 @@ Direktori proyek: `~/sentinel`. Rustup stable tersedia di `~/.cargo/bin`.
 
 12 scan selesai, tanpa celah cakupan. Memori clamd (~0,95 GiB) berasal dari database tanda tangan; mengurangi memori berarti menonaktifkan sebagian deteksi, jadi tidak dilakukan. Kestabilan jangka panjang (berjam-jam) belum diukur.
 
+### Deployment v0.3.0 (disetujui pengguna)
+Setelah fmt, Clippy, 26 tes unit, tes jaringan, dan 2 uji integrasi host lulus, biner dan unit v0.3.0 dipasang atomik ke layanan pengguna. Cadangan v0.2.0 ada di `~/.local/lib/sentinel/rollback-0.2.0/` (salin `sentinel` dan `sentinel.service`, lalu `systemctl --user daemon-reload && systemctl --user restart sentinel.service`). Uji E2E layanan terpasang: EICAR di Downloads → isolasi → restore tanpa menimpa → hapus terkonfirmasi, lulus. layanan antivirus dan firewall host tetap aktif. Unit diagnostik sistem (perlu sudo) belum dipasang.
+
 ### Tidak dapat diverifikasi pada sesi ini
 USB fisik (tidak ada perangkat lepas), sesi screen share Wayland nyata, dan startup setelah reboot (reboot memerlukan persetujuan eksplisit).
 
