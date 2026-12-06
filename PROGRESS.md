@@ -12,6 +12,23 @@ Direktori proyek: `~/sentinel`. Rustup stable tersedia di `~/.cargo/bin`.
 - Kolektor mengurangi penulisan heartbeat dan polling mount, memulihkan watch bila inode direktori berganti, serta mengulang scan ketika lock dipakai tindakan manual. Deduplikasi hanya memakai hasil bersih pada identitas file yang sama; tidak dipakai pada media lepas atau saat YARA aktif dan direset saat versi scanner/database berubah.
 - Dashboard Ratatui menampilkan tab keyboard, tampilan Insiden, serta pembaruan otomatis untuk metrik kesehatan dan status.
 
+- Tinjauan independen atas kode Codex (bukan audit eksternal): tidak ada jalur shell dari input; I/O state dan karantina memakai `openat2` tanpa symlink; tes regresi mencakup symlink, hard link dan log terpotong. `cargo-audit`: 0 temuan.
+- Sandbox unit pengguna (diuji lewat unit sementara dengan clamd asli, EICAR terdeteksi): seccomp, `NoNewPrivileges`, `RestrictNamespaces`, `RestrictAddressFamilies=AF_UNIX AF_NETLINK`. `RestrictSUIDSGID` dan opsi `Protect*` berbasis mount ditolak: keduanya merusak pemindai (ENOSYS) atau membuat konfigurasi root tampak milik `nobody`, sehingga pemeriksaan kepemilikan clamd gagal. Ini batasan manajer pengguna, bukan celah.
+- `sentinel status`/Overview menampilkan beban, RAM, swap, suhu tertinggi, disk dan ketersediaan GPU dari sumber nyata.
+- Uji integrasi host (`antivirus -- --ignored`): 2/2 lulus terhadap clamd asli.
+
+### Benchmark v0.3 (unit sementara, `systemd-run`, MemoryCurrent/CPUUsageNSec cgroup)
+
+| Kondisi | Durasi | sentinel CPU | sentinel RSS | clamd CPU / memori | clamonacc CPU / memori |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Idle | 120 s | 0,54% | 5.476 KiB | 0,00% / 945,6 MiB | 0,00% / 7,7 MiB |
+| 12 file × 1 MiB, 1 per 6 s | 84 s | 0,64% | – | 4,74% / 949,1 MiB | 0,47% / 8,1 MiB |
+
+12 scan selesai, tanpa celah cakupan. Memori clamd (~0,95 GiB) berasal dari database tanda tangan; mengurangi memori berarti menonaktifkan sebagian deteksi, jadi tidak dilakukan. Kestabilan jangka panjang (berjam-jam) belum diukur.
+
+### Tidak dapat diverifikasi pada sesi ini
+USB fisik (tidak ada perangkat lepas), sesi screen share Wayland nyata, dan startup setelah reboot (reboot memerlukan persetujuan eksplisit).
+
 ## 0.2 — Active Endpoint Protection
 
 - Setelah autentikasi sudo di terminal, transaksi berhasil melalui repositori HTTPS resmi Fedora 44. Percobaan sebelumnya menemui permintaan autentikasi dan timeout pengambilan metadata.

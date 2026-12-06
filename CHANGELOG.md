@@ -1,5 +1,12 @@
 # Riwayat perubahan
 
+## 0.3.0 — Security Hardening and Advanced Endpoint Detection
+
+- Keamanan: I/O state dan karantina dipin ke inode tervalidasi tanpa mengikuti symlink; sandbox seccomp pada unit pengguna dan unit diagnostik sistem.
+- Deteksi: `sentinel incidents` mengorelasikan SSH, listener, peer watchlist, proses sementara dan persistensi, tanpa respons otomatis.
+- Diagnostik: delta swap/OOM dan penanda shutdown boot sebelumnya; ringkasan metrik langsung di status/dashboard.
+- Performa: heartbeat dan polling mount dikurangi, deduplikasi scan bersih, watch dipulihkan saat direktori diganti.
+
 ## 0.2.0 — Active Endpoint Protection
 
 - Isolasi otomatis untuk deteksi ClamAV terkonfirmasi pada direktori yang dipilih secara eksplisit. Karantina menyimpan hash, metadata dan inode asli. Pemulihan tidak menimpa file.
