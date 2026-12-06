@@ -237,9 +237,14 @@ pub fn history(state: &Path, file: &str) -> Result<Vec<String>> {
 }
 
 pub fn history_raw(state: &Path, file: &str) -> Result<Vec<String>> {
+    history_tail(state, file, 40)
+}
+
+/// Baris terakhir dari segmen sekarang dan sebelumnya (maksimal `limit`).
+pub fn history_tail(state: &Path, file: &str, limit: usize) -> Result<Vec<String>> {
     let gate = private_file(&state.join(format!("{file}.lock")))?;
     lock(&gate, false)?;
-    let mut lines = std::collections::VecDeque::with_capacity(40);
+    let mut lines = std::collections::VecDeque::with_capacity(limit.min(4096));
     let path = state.join(file);
     let previous = if file == "events.jsonl" {
         fs::read_dir(state.join("events-archive"))
@@ -264,7 +269,7 @@ pub fn history_raw(state: &Path, file: &str) -> Result<Vec<String>> {
     ] {
         if segment.try_exists()? {
             for line in BufReader::new(private_file(&segment)?.take(2 * 1024 * 1024)).lines() {
-                if lines.len() == 40 {
+                if lines.len() >= limit {
                     lines.pop_front();
                 }
                 lines.push_back(line?);
@@ -285,7 +290,15 @@ pub struct JournalEntry {
 pub fn journal(args: &[&str]) -> Result<Vec<JournalEntry>> {
     let mut options = vec!["--quiet", "--no-pager", "--output=json", "--lines=350"];
     options.extend_from_slice(args);
-    let output = text("/usr/bin/journalctl", &options, 6)?;
+    let raw = command("/usr/bin/journalctl", &options, 6)?;
+    // journalctl --grep keluar dengan 1 bila tidak ada yang cocok: itu hasil kosong, bukan kegagalan.
+    if raw.status.code() == Some(1) && raw.bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !raw.status.success() {
+        bail!("journalctl failed ({})", raw.status);
+    }
+    let output = String::from_utf8_lossy(&raw.bytes).into_owned();
     output
         .lines()
         .map(|line| serde_json::from_str(line).map_err(Into::into))

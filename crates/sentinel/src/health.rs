@@ -18,9 +18,7 @@ pub fn record_previous_boot(state: &Path) -> anyhow::Result<()> {
             return Ok(());
         }
     }
-    let mut report = diagnose(true)
-        .unwrap_or_else(|error| vec![format!("Previous boot evidence unavailable: {error}")]);
-    report.extend(pressure_diagnosis(state, true));
+    let report = crate::diagnosis::report(state, true);
     host::record(
         state,
         "events.jsonl",
@@ -148,7 +146,80 @@ pub fn snapshot() -> Value {
         "thermal_zones": thermal_zones(),
         "nvidia_runtime": nvidia_runtime(),
         "largest_rss_processes": rss_sample(),
+        "cpu_count": unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) },
+        "blocked_processes": blocked_processes(),
+        "disks": disk_stats(&read("/proc/diskstats").unwrap_or_default()),
     })
+}
+
+/// Proses dalam keadaan D (uninterruptible sleep); hanya pid, nama, dan waktu mulai.
+fn blocked_processes() -> Vec<Value> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Some(stat) = read(entry.path().join("stat")) else {
+            continue;
+        };
+        let Some((head, rest)) = stat.rsplit_once(") ") else {
+            continue;
+        };
+        let fields = rest.split_whitespace().collect::<Vec<_>>();
+        if fields.first() == Some(&"D") {
+            let name = head.split_once('(').map(|(_, n)| n).unwrap_or("?");
+            found.push(json!({"pid": pid, "name": host::safe(name),
+                "start_ticks": fields.get(19).and_then(|v| v.parse::<u64>().ok())}));
+            if found.len() >= 8 {
+                break;
+            }
+        }
+    }
+    found
+}
+
+/// Statistik kumulatif disk utuh dari `/proc/diskstats` (bukan partisi).
+pub fn disk_stats(text: &str) -> Value {
+    let whole = |n: &str| {
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        n.strip_prefix("nvme")
+            .and_then(|r| r.split_once('n'))
+            .is_some_and(|(a, b)| digits(a) && digits(b))
+            || n.strip_prefix("mmcblk").is_some_and(digits)
+            || ["sd", "vd", "xvd"].iter().any(|p| {
+                n.strip_prefix(p)
+                    .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase()))
+            })
+    };
+    let mut disks = serde_json::Map::new();
+    for line in text.lines() {
+        let f = line.split_whitespace().collect::<Vec<_>>();
+        let Some(name) = f.get(2).filter(|n| whole(n)) else {
+            continue;
+        };
+        let n = |i: usize| f.get(i).and_then(|v| v.parse::<u64>().ok());
+        if let (Some(r), Some(w), Some(busy)) = (n(5), n(9), n(12)) {
+            disks.insert(
+                (*name).to_owned(),
+                json!({"sectors_read": r, "sectors_written": w,
+                "in_flight": n(11), "io_ms": busy}),
+            );
+        }
+    }
+    Value::Object(disks)
+}
+
+/// Satu baris JSON ringkas untuk jurnal; daftar RSS dipangkas agar tetap kecil.
+pub fn compact_line() -> String {
+    let mut sample = snapshot();
+    if let Some(list) = sample["largest_rss_processes"].as_array_mut() {
+        list.truncate(5);
+    }
+    format!("SENTINEL_TELEMETRY {sample}")
 }
 
 fn vmstat() -> BTreeMap<String, u64> {

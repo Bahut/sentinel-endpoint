@@ -8,7 +8,7 @@ SupplementaryGroups=systemd-journal
 StateDirectory=sentinel-system
 StateDirectoryMode=0700
 Environment=XDG_STATE_HOME=/var/lib/sentinel-system
-ExecStart=/usr/local/libexec/sentinel sample --boot-report
+ExecStart=/usr/local/libexec/sentinel sample --boot-report --emit
 UMask=0077
 NoNewPrivileges=yes
 CapabilityBoundingSet=

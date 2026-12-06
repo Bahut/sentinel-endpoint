@@ -93,6 +93,7 @@ pub fn run(
     let mut prior_integrity = Vec::new();
     let mut prior_incidents = BTreeSet::new();
     let mut prior_privacy = BTreeSet::new();
+    let mut perf_recorded = BTreeMap::new();
     let mut pending = BTreeMap::new();
     let mut clean_versions = BTreeMap::new();
     let mut engine_version = None;
@@ -154,6 +155,9 @@ pub fn run(
         }
         if now >= next_health {
             host::record(state, "telemetry.jsonl", health::snapshot())?;
+            if let Err(error) = crate::diagnosis::live_incidents(state, &mut perf_recorded) {
+                eprintln!("Performance incidents: {error:#}");
+            }
             next_health = now + Duration::from_secs(60);
         }
         if now >= next_privacy {

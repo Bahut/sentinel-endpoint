@@ -22,6 +22,7 @@ const VIEWS: &[&str] = &[
     "Network",
     "Processes",
     "Health",
+    "Performance",
     "Freeze diagnostics",
     "Integrity",
     "Settings",
@@ -56,12 +57,8 @@ fn content(view: usize, state: &Path) -> Result<Vec<String>> {
         "Network" => network::report(state)?,
         "Processes" => health::processes(),
         "Health" => health::report(),
-        "Freeze diagnostics" => {
-            let mut lines = health::diagnose(true)?;
-            lines.extend(health::pressure_diagnosis(state, true));
-            lines.extend(health::memory_diagnosis(state));
-            lines
-        }
+        "Performance" => crate::diagnosis::performance(state),
+        "Freeze diagnostics" => crate::diagnosis::report(state, true),
         "Integrity" => integrity::check(state)?,
         "Settings" => {
             let allow = privacy::allowlist(state)?;
@@ -118,7 +115,7 @@ fn draw(
             }
         }
         let interval = match VIEWS[view] {
-            "Health" => 5,
+            "Health" | "Performance" => 10,
             "Overview" | "Scanner" | "Privacy" | "Network" | "Incidents" | "Threat history" => 15,
             _ => u64::MAX,
         };

@@ -1,4 +1,5 @@
 mod dashboard;
+mod diagnosis;
 mod health;
 mod host;
 mod incidents;
@@ -44,6 +45,14 @@ enum Action {
     Sample {
         #[arg(long)]
         boot_report: bool,
+        /// Cetak satu baris telemetri ke stdout agar tersimpan di jurnal.
+        #[arg(long)]
+        emit: bool,
+    },
+    /// Laporan diagnostik berbasis bukti (boot saat ini atau sebelumnya).
+    Report {
+        #[arg(long)]
+        previous: bool,
     },
     Logs,
     Incidents,
@@ -167,14 +176,18 @@ fn main() -> Result<()> {
         Action::PrivacyStop { .. } => {
             anyhow::bail!("explicit --confirm is required to send SIGTERM")
         }
-        Action::Sample { boot_report } => {
+        Action::Sample { boot_report, emit } => {
             let state = host::state()?;
             host::record(&state, "telemetry.jsonl", health::snapshot())?;
             if boot_report {
                 health::record_previous_boot(&state)?;
             }
+            if emit {
+                println!("{}", health::compact_line());
+            }
             vec!["Recorded one local health sample.".into()]
         }
+        Action::Report { previous } => diagnosis::report(&host::state()?, previous),
         Action::Logs => host::history(&host::state()?, "events.jsonl")?,
         Action::Incidents => incidents::report(&host::state()?)?,
         Action::Monitor {
