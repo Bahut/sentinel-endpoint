@@ -1,0 +1,3 @@
+# Install as ~/.local/state/sentinel/trusted-apps.txt with mode 0600.
+# Add real executable paths you personally trust after reviewing `sentinel privacy`.
+# An entry suppresses alerts for that exact observed executable.

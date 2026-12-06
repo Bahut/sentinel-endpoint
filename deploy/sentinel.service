@@ -1,0 +1,22 @@
+[Unit]
+Description=SENTINEL local endpoint monitor
+PartOf=graphical-session.target
+After=graphical-session-pre.target pipewire.service wireplumber.service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/lib/sentinel/sentinel monitor
+Restart=on-failure
+RestartSec=15s
+TimeoutStopSec=55s
+NoNewPrivileges=yes
+UMask=0077
+Nice=10
+CPUWeight=20
+IOWeight=20
+MemoryHigh=512M
+MemoryMax=1G
+TasksMax=32
+
+[Install]
+WantedBy=graphical-session.target
