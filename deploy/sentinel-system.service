@@ -29,7 +29,16 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 SystemCallArchitectures=native
 SystemCallFilter=~@mount @raw-io @reboot @swap @obsolete @debug
+MemoryDenyWriteExecute=yes
 Nice=10
+CPUWeight=10
+CPUQuota=25%
+IOWeight=10
+MemoryHigh=96M
 MemoryMax=192M
 TasksMax=12
+# Batas penyimpanan/kerja: file tunggal maks 8 MiB, tanpa core dump, sedikit descriptor.
+LimitFSIZE=8M
+LimitCORE=0
+LimitNOFILE=256
 TimeoutStartSec=20s
