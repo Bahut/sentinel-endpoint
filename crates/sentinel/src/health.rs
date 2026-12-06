@@ -328,9 +328,9 @@ fn classify(message: &str) -> Option<(&'static str, &'static str)> {
         ))
     } else if text.contains("nvrm: xid")
         || ((text.contains("nouveau") || text.contains("i915"))
-            && ["fault", "timeout", "hang", "reset"]
-                .iter()
-                .any(|term| text.contains(term)))
+            && text
+                .split(|character: char| !character.is_ascii_alphanumeric())
+                .any(|word| matches!(word, "fault" | "timeout" | "hang" | "reset")))
     {
         Some((
             "Medium confidence: GPU driver evidence",
@@ -371,6 +371,8 @@ mod tests {
                 .contains("GPU")
         );
         assert!(classify("nouveau 0000:01:00.0: DRM initialized").is_none());
+        assert!(classify("i915 0000:00:02.0: vgaarb: VGA decodes changed").is_none());
+        assert!(classify("i915 0000:00:02.0: GPU HANG").is_some());
     }
 
     #[test]
