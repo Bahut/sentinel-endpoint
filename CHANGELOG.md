@@ -1,5 +1,11 @@
 # Riwayat perubahan
 
+## 0.5.0 — Modern Desktop GUI
+
+- Aplikasi desktop Tauri 2 (React, TypeScript, Tailwind, uPlot) dengan sembilan halaman memakai backend Rust yang sama; tanpa mesin pemindai atau pemantau baru.
+- IPC lokal bertipe dengan tiga perintah, CSP ketat, dan konfirmasi native untuk tindakan destruktif; menutup GUI tidak menghentikan proteksi.
+- Pemasang dan pelepas GUI tingkat pengguna berbasis hash (`deploy/sentinel-desktop.py`).
+
 ## 0.4.0 — Advanced System Diagnostics and Reliability
 
 - `sentinel report [--previous]` mengurutkan hipotesis dari telemetri dan jurnal kernel, dengan label bukti serta data yang tidak tersedia.

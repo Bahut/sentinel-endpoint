@@ -2,7 +2,30 @@
 
 Direktori proyek: `~/sentinel`. Rustup stable tersedia di `~/.cargo/bin`.
 
-## 0.5 — Modern Desktop GUI (dalam pengembangan)
+## Rilis v0.5.0 — Modern Desktop GUI (terpasang tingkat pengguna, 7 Desember 2026)
+
+**Terpasang tanpa sudo; layanan proteksi v0.4.0 tidak diubah** (`sentinel.service` PID 46205 tanpa restart, layanan antivirus dan firewall host tetap aktif).
+
+- Perintah: `sentinel-desktop` (juga peluncur **SENTINEL** di menu aplikasi). Berkas: `~/.local/bin/sentinel-desktop`, `~/.local/share/applications/sentinel-desktop.desktop`, `~/.local/share/icons/hicolor/128x128/apps/sentinel-desktop.png`, manifest `~/.local/share/sentinel-desktop/install.json`.
+- Uninstall: `python3 deploy/sentinel-desktop.py uninstall` (memeriksa hash dan lokasi; tidak menyentuh state, log, vault, CLI, unit). Diuji nyata: hapus, CLI v0.4.0 dan layanan utuh, pasang ulang dengan hash identik.
+- Verifikasi aplikasi terpasang di Hyprland (Wayland asli, bukan XWayland, diluncurkan via `gtk-launch`): sembilan halaman terbuka dengan data host nyata (status proteksi "Pemantauan aktif", entri karantina nyata `q-OvSSUG`, kesehatan layanan dan dependensi). Menutup GUI tidak mengubah PID/restart kolektor.
+- Aksi native diuji pada state sementara (log dan karantina produksi tidak disentuh): file picker + scan EICAR melalui clamd, pemulihan (salinan non-eksekutabel), batal lalu konfirmasi hapus, tambah/hapus aplikasi tepercaya, ekspor JSONL, status kolektor terputus, dan GPU/suhu tidak tersedia. **Tidak diverifikasi otomatis:** picker direktori GTK (input sintetis tidak diterima; scan direktori dicakup tes integrasi Rust), hentikan proses privasi dan blokir firewalld (tidak dijalankan agar tidak mengganggu host; hanya kontrak IPC dan validasi diuji).
+- Sumber daya GUI (jumlah semua proses, termasuk WebKit; PSS/RSS dari smaps_rollup), kolektor tetap 0,5–0,8% CPU:
+
+| Kondisi | Durasi | CPU GUI | PSS | RSS |
+| --- | ---: | ---: | ---: | ---: |
+| Idle, fokus, Ringkasan | 90 s | 0,82% | 230,5 MiB | 405,7 MiB |
+| Navigasi aktif (ganti halaman tiap 3 s) | 48 s | 7,68% | 252,2 MiB | 427,7 MiB |
+| Tersembunyi (workspace lain) | 90 s | 0,64% | 257,5 MiB | 434,3 MiB |
+| Ditutup | – | 0 proses tersisa | – | – |
+
+  Pengukuran awal idle 3,71% disebabkan muat ulang tiap heartbeat 20 s; pemicu heartbeat dihapus dan interval dinaikkan ke 60 s (idle turun ke 0,82%). Pengukuran 90 s per kondisi bukan uji jam-an; tren memori (231→257 MiB selama ±4 menit, termasuk navigasi) belum cukup untuk menyatakan tidak ada kebocoran.
+- Keamanan: CSP `default-src 'none'`; script/style `'self'`; tanpa remote content; devtools nonaktif; navigasi dan jendela baru dibatasi; capability hanya tiga perintah aplikasi + listen/unlisten event; tidak ada `Command`/shell di crate GUI; payload IPC menolak kind/argumen tak dikenal; konfirmasi destruktif ada di sisi Rust. Tidak ada soket inet pada proses GUI selama 25 s (hanya soket unix Wayland/D-Bus); ini bukan tangkapan paket (tcpdump butuh root).
+- Peringatan RUSTSEC-2026-0543 (`chrono` tidak dipelihara): `chrono` hanya muncul di `Cargo.lock` sebagai dependensi opsional `serde_with` (via Tauri) yang fiturnya tidak aktif; `cargo tree --target all -e features -i chrono` kosong, jadi tidak dikompilasi atau ditautkan. Tidak ada perbaikan upstream; risiko dinilai rendah, tinjau ulang saat Tauri/`serde_with` memperbarui dependensi.
+- Catatan build: header GTK/WebKit diekstrak dari RPM Fedora bertanda tangan ke direktori sementara tanpa instalasi sistem; WebKitGTK terpasang 2.52.5 sementara header 2.54.3 (build dan runtime lulus). Tray opsional (`--features tray`) tidak diaktifkan di build rilis.
+- Rollback GUI: perintah uninstall di atas. Rollback backend v0.4.0 tidak diperlukan (tidak diubah).
+
+## 0.5 — Catatan pengembangan sebelum rilis
 
 - Host: Fedora 44, Hyprland 0.56.2/Wayland, Node 22.23.1, Rust 1.100.1. WebKitGTK 4.1 runtime ada; header pengembangan GTK/WebKitGTK belum terpasang. Belum ada perubahan layanan terpasang.
 - Backend v0.4.0 kini dapat dipakai bersama oleh CLI dan GUI sebagai library Rust. Model baca membedakan kolektor putus, dukungan sensor, dan pengukuran yang hilang. Fixture model desktop, Clippy dan tes workspace lulus.
