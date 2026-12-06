@@ -13,6 +13,19 @@ Direktori proyek: `~/sentinel`. Rustup stable tersedia di `~/.cargo/bin`.
 - Diagnostik menyimpan PSI, baterai, daya AC/USB, suhu, dan status daya NVIDIA. Pembacaan BAT1, ACAD, dan GPU nouveau dalam keadaan suspended diverifikasi. Korelasi PSI merupakan bukti tekanan sumber daya, bukan bukti penyebab crash. Arsip log keamanan dipertahankan.
 - Tampilan Overview, Scanner, dan Privacy menyegarkan data otomatis. `sentinel status` diverifikasi terhadap respons daemon, umur database, dan status layanan host.
 - Rilis 0.2.0 lolos `fmt`, Clippy, 19 tes unit, 1 tes jaringan, dan 2 uji integrasi antivirus host. Dashboard lolos uji PTY. `sentinel.service` terpasang, aktif, dan enabled pada `graphical-session.target`, dengan satu root isolasi yang disetujui: `Downloads`.
+- Uji privasi host: atribusi descriptor kamera tanpa membaca frame, SIGTERM lewat pidfd pada proses uji, dan atribusi audio PipeWire dari sumber sintetis tanpa memakai mikrofon fisik.
+- Pada uji gangguan, systemd menjalankan ulang kolektor dalam 15,3 detik setelah SIGKILL dan log tetap ada. Setelah pulih, layanan login yang terpasang mengisolasi fixture EICAR dari Downloads; pemulihan, penolakan menimpa, dan penghapusan fixture terkonfirmasi berhasil. Sebelum dan sesudah perubahan, layanan antivirus dan firewall host tetap aktif.
+
+### Benchmark layanan pengguna
+
+CPU dinyatakan sebagai persentase satu inti. Memori clamd adalah `MemoryCurrent` cgroup (termasuk cache), berbeda dari RSS proses kolektor. I/O blok clamd tidak tersedia dari penghitung systemd pada host.
+
+| Kondisi | Durasi | Scan selesai | CPU kolektor | RSS kolektor | I/O blok kolektor baca / tulis | CPU clamd | Memori clamd |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Idle | 60 s | 0 | 0,56% | 5.476 KiB | 0 / 40.960 B | 0,00% | 958,58 MiB |
+| 8 file bersih × 1 MiB | 70 s | 8 | 0,72% | 5.484 KiB | 659.456 / 40.960 B | 4,77% | 961,33 MiB |
+
+Selama beban scan, penghitung `/proc` mencatat sekitar 19,09 MB baca dan 9,38 MB tulis logis untuk kolektor, termasuk kerja anak proses yang ditunggu.
 
 ## Riwayat 0.1
 
@@ -29,4 +42,4 @@ Direktori proyek: `~/sentinel`. Rustup stable tersedia di `~/.cargo/bin`.
 
 ## Tertunda
 
-- Uji dengan perangkat USB fisik, pengamatan screen share Wayland langsung, dan aktivasi unit diagnostik tingkat sistem. Tauri ditunda.
+- Uji dengan perangkat USB fisik, pengamatan screen share Wayland langsung, dan uji boot/login ulang. Unit diagnostik tingkat sistem belum diaktifkan; Tauri ditunda.
