@@ -10,6 +10,34 @@ const EICAR: &str = concat!(
     "$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*",
 );
 
+#[test]
+#[ignore = "requires host clamd for the desktop scan boundary"]
+fn desktop_scan_reports_progress_and_preserves_manual_scan_scope() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path().join("state");
+    sentinel::host::private_dir(&state).unwrap();
+    let watched = root.path().join("inputs");
+    std::fs::create_dir(&watched).unwrap();
+    fs::write(watched.join("clean.txt"), "safe test input").unwrap();
+    let fixture = watched.join("eicar.txt");
+    fs::write(&fixture, EICAR).unwrap();
+    let mut visits = Vec::new();
+    let summary = sentinel::scan::scan_interactive(&state, &watched, |progress| {
+        let gate = sentinel::host::private_file(&state.join("scan.lock")).unwrap();
+        sentinel::host::lock(&gate, true).unwrap();
+        visits.push(progress.visited);
+    })
+    .unwrap();
+    assert!(summary.complete());
+    assert_eq!((summary.clean, summary.detections), (1, 1));
+    assert!(visits.windows(2).all(|pair| pair[0] < pair[1]));
+    assert_eq!(fs::read_to_string(&fixture).unwrap(), EICAR);
+    assert_eq!(
+        sentinel::scan::quarantine_entries(&state).unwrap()[0].disposition,
+        "copy"
+    );
+}
+
 fn sentinel(state: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_sentinel"))
         .env("XDG_STATE_HOME", state)

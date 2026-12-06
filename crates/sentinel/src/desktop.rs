@@ -1,9 +1,14 @@
 //! Read models for the local desktop. No new collection service or data store.
 use crate::{diagnosis, host, privacy, service, status};
-use anyhow::{Result, bail};
-use serde::Serialize;
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{fs, path::Path};
+use std::{
+    fs,
+    io::Write,
+    os::{fd::AsRawFd, unix::fs::MetadataExt},
+    path::{Path, PathBuf},
+};
 
 pub fn require_desktop_user() -> Result<()> {
     if host::uid() == 0 || unsafe { libc::geteuid() } != host::uid() {
@@ -32,6 +37,8 @@ pub struct Protection {
     pub error: Option<String>,
     pub database_version: Option<u32>,
     pub database_built: Option<u64>,
+    pub fanotify_mode: &'static str,
+    pub fanotify_state: Option<String>,
 }
 
 fn collector_state(beat: &service::Heartbeat, age: u64) -> CollectorState {
@@ -60,6 +67,20 @@ pub fn protection(state: &Path) -> Protection {
         database_built: database
             .map(|(_, built)| built)
             .filter(|built| *built <= host::now()),
+        fanotify_mode: status::fanotify_mode(),
+        fanotify_state: host::text(
+            "/usr/bin/systemctl",
+            &[
+                "show",
+                "--value",
+                "--property=ActiveState",
+                "clamav-clamonacc.service",
+            ],
+            4,
+        )
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty()),
     };
     match service::read_heartbeat(state) {
         Ok(Some(beat)) => {
@@ -217,7 +238,7 @@ pub fn events(state: &Path) -> Result<Vec<Event>> {
                 "antivirus_signature"
                 | "privacy_observation"
                 | "performance_incident"
-                | "security_incident" => "warning",
+                | "incident" => "warning",
                 _ => "info",
             };
             Some(Event {
@@ -230,9 +251,111 @@ pub fn events(state: &Path) -> Result<Vec<Event>> {
         .collect())
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EventFilter {
+    pub query: String,
+    pub category: String,
+    pub severity: String,
+    pub from: Option<u64>,
+    pub until: Option<u64>,
+}
+
+impl EventFilter {
+    pub fn validate(&self) -> Result<()> {
+        if self.query.len() > 256
+            || self.category.len() > 64
+            || !matches!(self.severity.as_str(), "" | "critical" | "warning" | "info")
+            || self.from.zip(self.until).is_some_and(|(a, b)| a > b)
+        {
+            bail!("Filter ekspor tidak valid.");
+        }
+        Ok(())
+    }
+
+    fn select(&self, events: Vec<Event>) -> impl Iterator<Item = Event> + '_ {
+        let query = self.query.trim().to_lowercase();
+        events.into_iter().filter(move |event| {
+            (self.category.is_empty() || self.category == event.category)
+                && (self.severity.is_empty() || self.severity == event.severity)
+                && self
+                    .from
+                    .is_none_or(|from| event.timestamp.is_some_and(|t| t >= from))
+                && self
+                    .until
+                    .is_none_or(|until| event.timestamp.is_some_and(|t| t <= until))
+                && (query.is_empty() || event.evidence.to_string().to_lowercase().contains(&query))
+        })
+    }
+}
+
+pub fn export_events(state: &Path, destination: &Path, filter: &EventFilter) -> Result<usize> {
+    filter.validate()?;
+    if !destination.is_absolute() || destination.extension().is_none_or(|ext| ext != "jsonl") {
+        bail!("Pilih nama file .jsonl absolut.");
+    }
+    let dir = host::open_at(
+        libc::AT_FDCWD,
+        destination
+            .parent()
+            .context("Direktori tujuan tidak tersedia.")?,
+        libc::O_RDONLY | libc::O_DIRECTORY,
+        0,
+    )?;
+    let descriptor = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
+    let metadata = dir.metadata()?;
+    if metadata.uid() != host::uid()
+        || metadata.mode() & 0o022 != 0
+        || fs::read_link(&descriptor)?.starts_with(fs::canonicalize(state)?)
+    {
+        bail!("Pilih direktori pribadi di luar state SENTINEL.");
+    }
+    let name = destination
+        .file_name()
+        .context("Nama laporan tidak tersedia.")?;
+    let mut staged = tempfile::NamedTempFile::new_in(&descriptor)?;
+    let mut count = 0;
+    for event in filter.select(events(state)?) {
+        serde_json::to_writer(&mut staged, &event)?;
+        writeln!(staged)?;
+        count += 1;
+    }
+    staged.as_file().sync_all()?;
+    staged.persist_noclobber(descriptor.join(name))?;
+    dir.sync_all()?;
+    Ok(count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filtered_export_keeps_original_and_refuses_to_overwrite() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        host::private_dir(&state).unwrap();
+        host::record(
+            &state,
+            "events.jsonl",
+            serde_json::json!({
+                "category": "privacy_observation", "timestamp_epoch": 100, "source": "camera"
+            }),
+        )
+        .unwrap();
+        let filter = EventFilter {
+            query: "CAMERA".into(),
+            category: String::new(),
+            severity: "warning".into(),
+            from: Some(100),
+            until: Some(100),
+        };
+        let output = root.path().join("report.jsonl");
+        assert_eq!(export_events(&state, &output, &filter).unwrap(), 1);
+        assert!(export_events(&state, &output, &filter).is_err());
+        assert_eq!(events(&state).unwrap().len(), 1);
+        assert!(export_events(&state, &state.join("in-state.jsonl"), &filter).is_err());
+    }
 
     #[test]
     fn labels_disconnected_collector_and_retains_missing_metrics() {

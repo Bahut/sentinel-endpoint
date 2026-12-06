@@ -1,11 +1,11 @@
 use crate::host;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::Read,
+    io::{Read, Write},
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
         unix::fs::{FileTypeExt, MetadataExt},
@@ -207,9 +207,18 @@ pub fn snapshot() -> Snapshot {
 }
 
 pub fn allowlist(state: &Path) -> Result<BTreeSet<PathBuf>> {
+    Ok(trusted_text(state)?
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#') && Path::new(line).is_absolute())
+        .map(PathBuf::from)
+        .collect())
+}
+
+fn trusted_text(state: &Path) -> Result<String> {
     let path = state.join("trusted-apps.txt");
     if !path.try_exists()? {
-        return Ok(BTreeSet::new());
+        return Ok(String::new());
     }
     let mut text = String::new();
     host::private_file(&path)?
@@ -218,12 +227,56 @@ pub fn allowlist(state: &Path) -> Result<BTreeSet<PathBuf>> {
     if text.len() > 64 * 1024 {
         bail!("trusted-apps.txt is too large");
     }
-    Ok(text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.starts_with('#') && Path::new(line).is_absolute())
-        .map(PathBuf::from)
-        .collect())
+    Ok(text)
+}
+
+pub fn set_trusted(state: &Path, executable: &Path, add: bool) -> Result<()> {
+    let line = executable.to_str().context("Jalur aplikasi bukan UTF-8.")?;
+    if !executable.is_absolute()
+        || line.len() > 4096
+        || line.trim() != line
+        || line.chars().any(char::is_control)
+    {
+        bail!("Jalur aplikasi tidak valid.");
+    }
+    if add {
+        let file = host::open_at(libc::AT_FDCWD, executable, libc::O_PATH, 0)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.mode() & 0o111 == 0 {
+            bail!("Pilih file program yang dapat dieksekusi.");
+        }
+    }
+    let lock = host::private_file(&state.join("trusted-apps.lock"))?;
+    host::lock(&lock, false)?;
+    let current = trusted_text(state)?;
+    let exists = current.lines().any(|entry| entry.trim() == line);
+    if exists == add {
+        return Ok(());
+    }
+    let updated = if add {
+        format!(
+            "{}{line}\n",
+            if current.is_empty() || current.ends_with('\n') {
+                current
+            } else {
+                format!("{current}\n")
+            }
+        )
+    } else {
+        current
+            .split_inclusive('\n')
+            .filter(|entry| entry.trim() != line)
+            .collect()
+    };
+    if updated.len() > 64 * 1024 {
+        bail!("Daftar aplikasi tepercaya terlalu besar.");
+    }
+    let mut staged = tempfile::NamedTempFile::new_in(state)?;
+    staged.write_all(updated.as_bytes())?;
+    staged.as_file().sync_all()?;
+    staged.persist(state.join("trusted-apps.txt"))?;
+    fs::File::open(state)?.sync_all()?;
+    Ok(())
 }
 
 fn trusted(observation: &Observation, allow: &BTreeSet<PathBuf>) -> bool {
@@ -231,6 +284,24 @@ fn trusted(observation: &Observation, allow: &BTreeSet<PathBuf>) -> bool {
         .executable
         .as_ref()
         .is_some_and(|path| allow.contains(path))
+}
+
+#[cfg(test)]
+#[test]
+fn desktop_trust_preserves_other_rules_and_comments() {
+    let state = tempfile::tempdir().unwrap();
+    let policy = state.path().join("trusted-apps.txt");
+    let executable = Path::new("/usr/bin/true");
+    let original = "# Panduan lokal\n/usr/bin/printf\n";
+    host::private_file(&policy)
+        .unwrap()
+        .write_all(original.as_bytes())
+        .unwrap();
+    set_trusted(state.path(), executable, true).unwrap();
+    assert!(allowlist(state.path()).unwrap().contains(executable));
+    set_trusted(state.path(), executable, false).unwrap();
+    assert_eq!(fs::read_to_string(&policy).unwrap(), original);
+    assert!(set_trusted(state.path(), Path::new("relative"), true).is_err());
 }
 
 pub fn report(state: &Path) -> Result<Vec<String>> {

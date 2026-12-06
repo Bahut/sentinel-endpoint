@@ -525,8 +525,36 @@ fn scan_one(
     Ok(format!("NO MATCH | {display}"))
 }
 
+#[derive(Clone, Copy, Default, Serialize)]
+pub struct ScanSummary {
+    pub visited: usize,
+    pub clean: usize,
+    pub detections: usize,
+    pub skipped: usize,
+    pub errors: usize,
+    pub truncated: bool,
+}
+
+impl ScanSummary {
+    pub fn complete(&self) -> bool {
+        self.errors == 0 && !self.truncated && self.skipped == 0 && self.clean + self.detections > 0
+    }
+}
+
 pub fn scan(state: &Path, root: &Path, engine: Engine, rules: Option<&Path>) -> Result<bool> {
-    scan_impl(state, root, engine, rules, None)
+    let summary = scan_impl(state, root, engine, rules, None, None)?;
+    if !summary.complete() {
+        bail!("scan incomplete; review coverage");
+    }
+    Ok(summary.detections > 0)
+}
+
+pub fn scan_interactive(
+    state: &Path,
+    root: &Path,
+    mut progress: impl FnMut(&ScanSummary),
+) -> Result<ScanSummary> {
+    scan_impl(state, root, Engine::Clamd, None, None, Some(&mut progress))
 }
 
 pub fn scan_event(
@@ -536,7 +564,7 @@ pub fn scan_event(
     rules: Option<&Path>,
     isolation: &Isolation,
 ) -> Result<bool> {
-    scan_impl(state, root, engine, rules, Some(isolation))
+    Ok(scan_impl(state, root, engine, rules, Some(isolation), None)?.detections > 0)
 }
 
 fn scan_impl(
@@ -545,7 +573,8 @@ fn scan_impl(
     engine: Engine,
     rules: Option<&Path>,
     event: Option<&Isolation>,
-) -> Result<bool> {
+    mut progress: Option<&mut dyn FnMut(&ScanSummary)>,
+) -> Result<ScanSummary> {
     if !Path::new(engine.program()).is_file() {
         bail!("{} is unavailable; no files scanned", engine.program());
     }
@@ -557,8 +586,12 @@ fn scan_impl(
     if root_real.starts_with(&state) {
         bail!("scan root is inside SENTINEL state");
     }
-    let gate = host::private_file(&state.join("scan.lock"))?;
-    host::lock(&gate, true).context("another scan or quarantine operation is active")?;
+    let lock = || -> Result<File> {
+        let gate = host::private_file(&state.join("scan.lock"))?;
+        host::lock(&gate, true).context("another scan or quarantine operation is active")?;
+        Ok(gate)
+    };
+    let _operation_gate = progress.is_none().then(lock).transpose()?;
     if let Some(isolation) = event {
         if !root_handle.metadata()?.is_file() {
             bail!("watch event no longer refers to a regular file");
@@ -566,15 +599,15 @@ fn scan_impl(
         let result = scan_one(&state, &root_real, engine, rules, isolation)?;
         let detected = !result.starts_with("NO MATCH");
         println!("{result}");
-        return Ok(detected);
+        return Ok(ScanSummary {
+            visited: 1,
+            clean: usize::from(!detected),
+            detections: usize::from(detected),
+            ..Default::default()
+        });
     }
-    let mut clean = 0;
-    let mut hits = 0;
-    let mut skipped = 0;
-    let mut errors = 0;
-    let mut visited = 0;
+    let mut summary = ScanSummary::default();
     let directory = root_handle.metadata()?.is_dir();
-    let mut truncated = false;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
     let copy_only = Isolation::default();
     let mut files = walkdir::WalkDir::new(&root_real)
@@ -584,16 +617,19 @@ fn scan_impl(
         .max_depth(40)
         .into_iter();
     while let Some(entry) = files.next() {
-        visited += 1;
-        if visited > MAX_FILES || std::time::Instant::now() >= deadline {
-            truncated = true;
+        if let Some(progress) = progress.as_deref_mut() {
+            progress(&summary);
+        }
+        summary.visited += 1;
+        if summary.visited > MAX_FILES || std::time::Instant::now() >= deadline {
+            summary.truncated = true;
             break;
         }
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
-                errors += 1;
-                if errors <= 20 {
+                summary.errors += 1;
+                if progress.is_none() && summary.errors <= 20 {
                     eprintln!("SKIPPED | {}", host::safe(&error.to_string()));
                 }
                 continue;
@@ -609,30 +645,37 @@ fn scan_impl(
             if entry.file_type().is_dir() {
                 files.skip_current_dir();
             }
-            skipped += 1;
+            summary.skipped += 1;
             continue;
         }
         if entry.file_type().is_dir() {
             continue;
         }
         if !entry.file_type().is_file() {
-            skipped += 1;
+            summary.skipped += 1;
             continue;
         }
-        match scan_one(&state, entry.path(), engine, rules, &copy_only) {
+        let result = (|| {
+            // Release the desktop scan lock between files so the installed collector can run.
+            let _file_gate = progress.is_some().then(lock).transpose()?;
+            scan_one(&state, entry.path(), engine, rules, &copy_only)
+        })();
+        match result {
             Ok(result) if result.starts_with("NO MATCH") => {
-                clean += 1;
-                if !directory {
+                summary.clean += 1;
+                if !directory && progress.is_none() {
                     println!("{result}");
                 }
             }
             Ok(result) => {
-                hits += 1;
-                println!("{result}");
+                summary.detections += 1;
+                if progress.is_none() {
+                    println!("{result}");
+                }
             }
             Err(error) => {
-                errors += 1;
-                if errors <= 20 {
+                summary.errors += 1;
+                if progress.is_none() && summary.errors <= 20 {
                     eprintln!(
                         "UNSCANNED | {} | {error:#}",
                         host::safe(&entry.path().to_string_lossy())
@@ -641,13 +684,13 @@ fn scan_impl(
             }
         }
     }
-    println!(
-        "Scan: no match {clean}; detections/observations {hits}; skipped {skipped}; errors {errors}; entry/time limit reached: {truncated}"
-    );
-    if errors > 0 || truncated || skipped > 0 || clean + hits == 0 {
-        bail!("scan incomplete; review coverage");
+    if progress.is_none() {
+        println!(
+            "Scan: no match {}; detections/observations {}; skipped {}; errors {}; entry/time limit reached: {}",
+            summary.clean, summary.detections, summary.skipped, summary.errors, summary.truncated
+        );
     }
-    Ok(hits > 0)
+    Ok(summary)
 }
 
 fn vault(state: &Path) -> Result<PathBuf> {
@@ -774,32 +817,69 @@ fn quarantine_directory(state: &Path, id: &str) -> Result<(PathBuf, File)> {
     Ok((path, directory))
 }
 
-pub fn list(state: &Path) -> Result<Vec<String>> {
-    let mut lines = Vec::new();
+#[derive(Serialize)]
+pub struct QuarantineEntry {
+    pub id: String,
+    pub signature: Option<String>,
+    pub sha256: Option<String>,
+    pub source: Option<String>,
+    pub timestamp: Option<u64>,
+    pub bytes: Option<u64>,
+    pub disposition: &'static str,
+}
+
+pub fn quarantine_entries(state: &Path) -> Result<Vec<QuarantineEntry>> {
+    let mut entries = Vec::new();
     for entry in fs::read_dir(vault(state)?)? {
         let entry = entry?;
         let id = entry.file_name().to_string_lossy().into_owned();
         let record = entry_path(state, &id).and_then(|path| evidence(&path));
-        lines.push(match record {
-            Ok(record) => format!(
-                "{id} | {} | SHA-256 {} | {}{}",
-                host::safe(&record.signature),
-                record.sha256,
-                host::safe(&record.source_display),
-                if entry.path().join("original").symlink_metadata().is_ok() {
+        entries.push(match record {
+            Ok(record) => QuarantineEntry {
+                id,
+                signature: Some(host::safe(&record.signature)),
+                sha256: Some(record.sha256),
+                source: Some(host::safe(&record.source_display)),
+                timestamp: Some(record.timestamp_epoch),
+                bytes: Some(record.bytes),
+                disposition: if entry.path().join("original").symlink_metadata().is_ok() {
                     if entry.path().join("isolated").is_file() {
-                        " | isolated"
+                        "isolated"
                     } else {
-                        " | retained original: manual recovery required"
+                        "retained original: manual recovery required"
                     }
                 } else {
-                    " | copy"
-                }
-            ),
-            Err(_) => format!("{} | unreadable quarantine metadata", host::safe(&id)),
+                    "copy"
+                },
+            },
+            Err(_) => QuarantineEntry {
+                id: host::safe(&id),
+                signature: None,
+                sha256: None,
+                source: None,
+                timestamp: None,
+                bytes: None,
+                disposition: "unreadable quarantine metadata",
+            },
         });
     }
-    lines.sort();
+    entries.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(entries)
+}
+
+pub fn list(state: &Path) -> Result<Vec<String>> {
+    let mut lines = quarantine_entries(state)?
+        .into_iter()
+        .map(
+            |entry| match (entry.signature, entry.sha256, entry.source) {
+                (Some(signature), Some(sha), Some(source)) => format!(
+                    "{} | {signature} | SHA-256 {sha} | {source} | {}",
+                    entry.id, entry.disposition
+                ),
+                _ => format!("{} | {}", entry.id, entry.disposition),
+            },
+        )
+        .collect::<Vec<_>>();
     if lines.is_empty() {
         lines.push("No quarantine copies.".into());
     }

@@ -68,20 +68,7 @@ pub fn report(state: &Path) -> Vec<String> {
         ],
     ));
     lines.extend(units(true, &["sentinel.service"]));
-    let mode = fs::read_to_string("/etc/clamd.d/scan.conf")
-        .ok()
-        .map(|text| {
-            if text
-                .lines()
-                .filter_map(|line| line.split_once(char::is_whitespace))
-                .any(|(key, value)| key == "OnAccessPrevention" && value.trim() == "yes")
-            {
-                "prevention requested"
-            } else {
-                "observation configured"
-            }
-        })
-        .unwrap_or("configuration unavailable");
+    let mode = fanotify_mode();
     lines.push(format!(
         "Fanotify: {mode}; a running unit alone does not verify every mark."
     ));
@@ -103,6 +90,23 @@ pub fn report(state: &Path) -> Vec<String> {
     lines.push(String::new());
     lines.extend(crate::health::summary());
     lines
+}
+
+pub(crate) fn fanotify_mode() -> &'static str {
+    fs::read_to_string("/etc/clamd.d/scan.conf")
+        .ok()
+        .map(|text| {
+            if text
+                .lines()
+                .filter_map(|line| line.split_once(char::is_whitespace))
+                .any(|(key, value)| key == "OnAccessPrevention" && value.trim() == "yes")
+            {
+                "prevention requested"
+            } else {
+                "observation configured"
+            }
+        })
+        .unwrap_or("configuration unavailable")
 }
 
 pub(crate) fn daily_header(path: &Path) -> Option<(u32, u64)> {
