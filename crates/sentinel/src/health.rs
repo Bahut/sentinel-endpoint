@@ -51,6 +51,80 @@ fn selected(path: &str, keys: &[&str]) -> Vec<String> {
         .collect()
 }
 
+fn kib(lines: &[String], key: &str) -> Option<u64> {
+    lines.iter().find_map(|line| {
+        line.strip_prefix(key)?
+            .split_whitespace()
+            .next()?
+            .parse()
+            .ok()
+    })
+}
+
+/// Ringkasan singkat dari sumber nyata; metrik yang tidak tersedia ditulis tegas.
+pub fn summary() -> Vec<String> {
+    let mem = selected(
+        "/proc/meminfo",
+        &["MemTotal:", "MemAvailable:", "SwapTotal:", "SwapFree:"],
+    );
+    let pct = |total: Option<u64>, free: Option<u64>| match (total, free) {
+        (Some(t), Some(f)) if t > 0 => format!("{}% terpakai", 100 * t.saturating_sub(f) / t),
+        (Some(0), _) => "tidak ada".into(),
+        _ => "tidak tersedia".into(),
+    };
+    let hot = fs::read_dir("/sys/class/thermal")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|z| {
+            z.file_name()
+                .as_encoded_bytes()
+                .starts_with(b"thermal_zone")
+        })
+        .filter_map(|z| number(&z.path(), "temp"))
+        .max();
+    let disk = host::text("/usr/bin/df", &["-P", "/", "/home"], 3)
+        .ok()
+        .map(|out| {
+            out.lines()
+                .skip(1)
+                .filter_map(|l| {
+                    let f: Vec<_> = l.split_whitespace().collect();
+                    Some(format!("{} {}", f.get(5)?, f.get(4)?))
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        });
+    let gpu = if Path::new("/usr/bin/nvidia-smi").is_file() {
+        "nvidia-smi tersedia (lihat tab Health)"
+    } else {
+        "utilisasi/VRAM tidak tersedia pada driver saat ini"
+    };
+    vec![
+        "Metrik sistem (sampel langsung)".into(),
+        format!(
+            "Beban rata-rata: {}",
+            read("/proc/loadavg").unwrap_or_else(|| "tidak tersedia".into())
+        ),
+        format!(
+            "RAM: {}; swap: {}",
+            pct(kib(&mem, "MemTotal:"), kib(&mem, "MemAvailable:")),
+            pct(kib(&mem, "SwapTotal:"), kib(&mem, "SwapFree:"))
+        ),
+        format!(
+            "Suhu zona termal tertinggi: {}",
+            hot.map(|m| format!("{:.1} °C", m as f64 / 1000.0))
+                .unwrap_or_else(|| "tidak tersedia".into())
+        ),
+        format!(
+            "Disk: {}",
+            disk.filter(|d| !d.is_empty())
+                .unwrap_or_else(|| "tidak tersedia".into())
+        ),
+        format!("GPU: {gpu}"),
+    ]
+}
+
 pub fn snapshot() -> Value {
     let pressure: serde_json::Map<String, Value> = ["cpu", "memory", "io"]
         .into_iter()

@@ -85,6 +85,8 @@ pub fn report(state: &Path) -> Vec<String> {
     lines.push(format!(
         "Fanotify: {mode}; a running unit alone does not verify every mark."
     ));
+    lines.push(String::new());
+    lines.extend(crate::health::summary());
     lines
 }
 
