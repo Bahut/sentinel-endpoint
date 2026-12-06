@@ -1,0 +1,288 @@
+use crate::host;
+use anyhow::{Result, bail};
+use serde::Serialize;
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub struct Observation {
+    kind: &'static str,
+    evidence: &'static str,
+    pid: Option<u32>,
+    executable: Option<PathBuf>,
+    source: String,
+}
+
+pub struct Snapshot {
+    pub observations: BTreeSet<Observation>,
+    pub graph_status: String,
+    pub timestamp: u64,
+}
+
+fn number(value: &Value) -> Option<u32> {
+    value
+        .as_u64()
+        .and_then(|id| id.try_into().ok())
+        .or_else(|| value.as_str()?.parse().ok())
+}
+
+fn graph(bytes: &[u8]) -> Result<BTreeSet<Observation>> {
+    let objects: Vec<Value> = serde_json::from_slice(bytes)?;
+    if !objects
+        .iter()
+        .any(|object| object["type"] == "PipeWire:Interface:Core")
+    {
+        bail!("PipeWire did not expose a Core in its graph");
+    }
+    let objects: BTreeMap<u32, Value> = objects
+        .into_iter()
+        .filter_map(|object| Some((number(&object["id"])?, object)))
+        .collect();
+    let mut observations = BTreeSet::new();
+    for object in objects
+        .values()
+        .filter(|object| object["type"] == "PipeWire:Interface:Link")
+    {
+        let info = &object["info"];
+        if info["state"] != "active" {
+            continue;
+        }
+        let Some(source) = number(&info["output-node-id"]).and_then(|id| objects.get(&id)) else {
+            continue;
+        };
+        let Some(sink) = number(&info["input-node-id"]).and_then(|id| objects.get(&id)) else {
+            continue;
+        };
+        let source = &source["info"]["props"];
+        let sink = &sink["info"]["props"];
+        let name = source["node.name"].as_str().unwrap_or("unknown node");
+        let api = source["device.api"].as_str().unwrap_or_default();
+        let kind = match (source["media.class"].as_str(), sink["media.class"].as_str()) {
+            (Some("Audio/Source"), Some("Stream/Input/Audio")) => "audio input",
+            (Some("Video/Source"), Some("Stream/Input/Video"))
+                if matches!(api, "v4l2" | "libcamera") =>
+            {
+                "camera"
+            }
+            (Some("Video/Source"), Some("Stream/Input/Video")) => {
+                "video input (screen capture possible)"
+            }
+            _ => continue,
+        };
+        // User-controlled application.process.id is not an attribution credential.
+        let pid = number(&sink["client.id"])
+            .and_then(|id| objects.get(&id))
+            .filter(|object| object["type"] == "PipeWire:Interface:Client")
+            .and_then(|object| number(&object["info"]["props"]["pipewire.sec.pid"]));
+        observations.insert(Observation {
+            kind,
+            evidence: "active PipeWire link; client PID may be a proxy",
+            pid,
+            executable: pid.and_then(executable),
+            source: host::safe(name),
+        });
+    }
+    Ok(observations)
+}
+
+fn executable(pid: u32) -> Option<PathBuf> {
+    fs::read_link(format!("/proc/{pid}/exe")).ok()
+}
+
+fn devices() -> BTreeSet<Observation> {
+    let mut observations = BTreeSet::new();
+    for process in fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = process
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        for descriptor in fs::read_dir(process.path().join("fd"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let Ok(target) = fs::read_link(descriptor.path()) else {
+                continue;
+            };
+            let path = target.to_string_lossy();
+            let kind = if path
+                .strip_prefix("/dev/video")
+                .is_some_and(|idx| !idx.is_empty() && idx.bytes().all(|byte| byte.is_ascii_digit()))
+            {
+                "video device"
+            } else if path.starts_with("/dev/snd/pcm") && path.ends_with('c') {
+                "audio capture device"
+            } else {
+                continue;
+            };
+            observations.insert(Observation {
+                kind,
+                evidence: "open device descriptor; streaming not established",
+                pid: Some(pid),
+                executable: executable(pid),
+                source: host::safe(&path),
+            });
+        }
+    }
+    observations
+}
+
+pub fn snapshot() -> Snapshot {
+    let mut observations = devices();
+    let graph_status = match host::command("/usr/bin/pw-dump", &[], 4).and_then(|output| {
+        if !output.status.success() {
+            bail!("pw-dump failed ({})", output.status);
+        }
+        graph(&output.bytes)
+    }) {
+        Ok(graph) => {
+            observations.extend(graph);
+            "PipeWire graph readable".into()
+        }
+        Err(error) => format!("PipeWire graph unavailable: {error}"),
+    };
+    Snapshot {
+        observations,
+        graph_status,
+        timestamp: host::now(),
+    }
+}
+
+pub fn allowlist(state: &Path) -> Result<BTreeSet<PathBuf>> {
+    let path = state.join("trusted-apps.txt");
+    if !path.try_exists()? {
+        return Ok(BTreeSet::new());
+    }
+    let mut text = String::new();
+    host::private_file(&path)?
+        .take(64 * 1024 + 1)
+        .read_to_string(&mut text)?;
+    if text.len() > 64 * 1024 {
+        bail!("trusted-apps.txt is too large");
+    }
+    Ok(text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#') && Path::new(line).is_absolute())
+        .map(PathBuf::from)
+        .collect())
+}
+
+fn trusted(observation: &Observation, allow: &BTreeSet<PathBuf>) -> bool {
+    observation
+        .executable
+        .as_ref()
+        .is_some_and(|path| allow.contains(path))
+}
+
+pub fn report(state: &Path) -> Result<Vec<String>> {
+    let allow = allowlist(state)?;
+    let snapshot = snapshot();
+    let mut lines = vec![format!("Observed at Unix epoch {} | {}", snapshot.timestamp, snapshot.graph_status),
+        "Only visible processes and graph links are included. Access observations are not malware verdicts.".into()];
+    if snapshot.observations.is_empty() {
+        lines.push("No matching access was visible in this snapshot.".into());
+    }
+    lines.extend(
+        snapshot
+            .observations
+            .iter()
+            .map(|observation| describe(observation, trusted(observation, &allow))),
+    );
+    Ok(lines)
+}
+
+fn describe(observation: &Observation, trusted: bool) -> String {
+    format!(
+        "{} | {} | PID {} | {} | {} | {}",
+        if trusted {
+            "allowlisted observation"
+        } else {
+            "unallowlisted observation"
+        },
+        observation.kind,
+        observation
+            .pid
+            .map(|pid| pid.to_string())
+            .as_deref()
+            .unwrap_or("unavailable"),
+        observation
+            .executable
+            .as_ref()
+            .map(|path| host::safe(&path.to_string_lossy()))
+            .as_deref()
+            .unwrap_or("unavailable"),
+        observation.source,
+        observation.evidence
+    )
+}
+
+pub fn alert(state: &Path, previous: &mut BTreeSet<Observation>) -> Result<()> {
+    let snapshot = snapshot();
+    let allow = allowlist(state)?;
+    let mut notification = None;
+    for access in snapshot
+        .observations
+        .difference(previous)
+        .filter(|item| !trusted(item, &allow))
+        .take(50)
+    {
+        host::record(
+            state,
+            "events.jsonl",
+            serde_json::json!({
+                "timestamp_epoch": snapshot.timestamp, "category": "privacy_observation", "access": access,
+            }),
+        )?;
+        notification.get_or_insert_with(|| describe(access, false));
+    }
+    *previous = snapshot.observations;
+    if let Some(message) = notification {
+        let message = message
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        host::text(
+            "/usr/bin/notify-send",
+            &[
+                "--app-name=SENTINEL",
+                "--",
+                "Privacy access observed",
+                &message,
+            ],
+            3,
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distinguishes_active_source_links_and_ignores_claimed_pid() {
+        let fixture = br#"[
+          {"id":0,"type":"PipeWire:Interface:Core"},
+          {"id":1,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Audio/Source"}}},
+          {"id":2,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Stream/Input/Audio","client.id":3,"application.process.id":1}}},
+          {"id":3,"type":"PipeWire:Interface:Client","info":{"props":{"pipewire.sec.pid":"777"}}},
+          {"id":4,"type":"PipeWire:Interface:Link","info":{"state":"active","output-node-id":1,"input-node-id":2}},
+          {"id":5,"type":"PipeWire:Interface:Link","info":{"state":"paused","output-node-id":1,"input-node-id":2}}
+        ]"#;
+        let observations = graph(fixture).unwrap();
+        assert_eq!(observations.len(), 1);
+        let observation = observations.first().unwrap();
+        assert_eq!(observation.kind, "audio input");
+        assert_eq!(observation.pid, Some(777));
+        assert!(graph(b"[]").is_err());
+    }
+}

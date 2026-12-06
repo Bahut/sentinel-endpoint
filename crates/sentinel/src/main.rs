@@ -1,6 +1,7 @@
 mod health;
 mod host;
 mod network;
+mod privacy;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -18,6 +19,10 @@ enum Action {
     Health,
     Processes,
     Network,
+    Privacy {
+        #[arg(long)]
+        watch: bool,
+    },
     Sample,
     Logs,
     Diagnose {
@@ -35,6 +40,15 @@ fn main() -> Result<()> {
         Action::Health => health::report(),
         Action::Processes => health::processes(),
         Action::Network => network::report()?,
+        Action::Privacy { watch: false } => privacy::report(&host::state()?)?,
+        Action::Privacy { watch: true } => {
+            let state = host::state()?;
+            let mut previous = Default::default();
+            loop {
+                privacy::alert(&state, &mut previous)?;
+                std::thread::sleep(std::time::Duration::from_secs(15));
+            }
+        }
         Action::Sample => {
             host::record(&host::state()?, "telemetry.jsonl", health::snapshot())?;
             vec!["Recorded one local health sample.".into()]
