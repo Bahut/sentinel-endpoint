@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::CString,
-    fs::{self, File},
+    fs::{self, File, Metadata},
     io::{self, Read},
     os::{
         fd::{AsRawFd, FromRawFd},
@@ -25,6 +25,10 @@ struct OpenHow {
 }
 
 fn open_path(path: &Path, flags: i32) -> Result<File> {
+    open_at(libc::AT_FDCWD, path, flags)
+}
+
+fn open_at(dir: i32, path: &Path, flags: i32) -> Result<File> {
     let name = CString::new(path.as_os_str().as_encoded_bytes())?;
     let how = OpenHow {
         flags: (flags | libc::O_CLOEXEC) as u64,
@@ -35,7 +39,7 @@ fn open_path(path: &Path, flags: i32) -> Result<File> {
     let fd = unsafe {
         libc::syscall(
             libc::SYS_openat2,
-            libc::AT_FDCWD,
+            dir,
             name.as_ptr(),
             &how,
             size_of::<OpenHow>(),
@@ -86,6 +90,224 @@ struct Evidence {
     bytes: u64,
     signature: String,
     scanner: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    original: Option<Original>,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+struct Original {
+    path_bytes: Vec<u8>,
+    device: u64,
+    inode: u64,
+    uid: u32,
+    gid: u32,
+    mode: u32,
+    links: u64,
+    mtime: (i64, i64),
+    ctime: (i64, i64),
+    atime: (i64, i64),
+}
+
+impl Original {
+    fn new(path: &Path, md: &Metadata) -> Self {
+        Self {
+            path_bytes: path.as_os_str().as_encoded_bytes().to_vec(),
+            device: md.dev(),
+            inode: md.ino(),
+            uid: md.uid(),
+            gid: md.gid(),
+            mode: md.mode(),
+            links: md.nlink(),
+            mtime: (md.mtime(), md.mtime_nsec()),
+            ctime: (md.ctime(), md.ctime_nsec()),
+            atime: (md.atime(), md.atime_nsec()),
+        }
+    }
+
+    fn matches(&self, md: &Metadata) -> bool {
+        md.is_file()
+            && (
+                md.dev(),
+                md.ino(),
+                md.uid(),
+                md.gid(),
+                md.mode(),
+                md.nlink(),
+            ) == (
+                self.device,
+                self.inode,
+                self.uid,
+                self.gid,
+                self.mode,
+                self.links,
+            )
+            && (md.mtime(), md.mtime_nsec()) == self.mtime
+    }
+}
+
+#[derive(Default)]
+pub struct Isolation(Vec<(PathBuf, File)>);
+
+impl Isolation {
+    pub fn new(state: &Path, paths: &[PathBuf]) -> Result<Self> {
+        if paths.is_empty() {
+            return Ok(Self::default());
+        }
+        let home = fs::canonicalize(std::env::var_os("HOME").context("HOME is unset")?)?;
+        Self::validate(state, paths, &home)
+    }
+
+    fn validate(state: &Path, paths: &[PathBuf], home: &Path) -> Result<Self> {
+        if host::uid() == 0 || unsafe { libc::geteuid() } != host::uid() {
+            bail!("automatic isolation must run as an unprivileged desktop user");
+        }
+        let home_md = open_path(home, libc::O_PATH | libc::O_DIRECTORY)?.metadata()?;
+        if home_md.uid() != host::uid() || home_md.mode() & 0o022 != 0 {
+            bail!("isolation requires a user-owned home without group or world write access");
+        }
+        let state = fs::canonicalize(state)?;
+        let mut roots = Vec::new();
+        for path in paths {
+            let path = std::path::absolute(path)?;
+            let dir = open_path(&path, libc::O_RDONLY | libc::O_DIRECTORY)?;
+            let path = fs::read_link(format!("/proc/self/fd/{}", dir.as_raw_fd()))?;
+            let relative = path
+                .strip_prefix(home)
+                .context("isolation directory must be under HOME")?;
+            let md = dir.metadata()?;
+            if relative.as_os_str().is_empty()
+                || path.starts_with(&state)
+                || state.starts_with(&path)
+                || relative
+                    .components()
+                    .any(|part| part.as_os_str().as_encoded_bytes().starts_with(b"."))
+                || md.uid() != host::uid()
+                || md.mode() & 0o022 != 0
+            {
+                bail!(
+                    "isolation requires a non-hidden, user-owned, non-shared directory below HOME"
+                );
+            }
+            for ancestor in path
+                .ancestors()
+                .skip(1)
+                .take_while(|parent| *parent != home)
+            {
+                let md = open_path(ancestor, libc::O_PATH | libc::O_DIRECTORY)?.metadata()?;
+                if md.uid() != host::uid() || md.mode() & 0o022 != 0 {
+                    bail!("isolation directory has an unsafe ancestor");
+                }
+            }
+            roots.push((path, dir));
+        }
+        Ok(Self(roots))
+    }
+
+    pub fn roots(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.0.iter().map(|(path, _)| path.clone())
+    }
+
+    fn capture(&self, state: &Path, path: &Path, id: &str, evidence: &Evidence) -> Result<bool> {
+        let Some((parent, dir)) = self
+            .0
+            .iter()
+            .find(|(root, _)| Some(root.as_path()) == path.parent())
+        else {
+            return Ok(false);
+        };
+        let source = evidence
+            .original
+            .as_ref()
+            .context("missing original metadata")?;
+        if source.uid != host::uid() || source.links != 1 || source.mode & 0o6000 != 0 {
+            bail!("isolation refused for an unsafe owner, link count, or mode");
+        }
+        if fs::read_link(format!("/proc/self/fd/{}", dir.as_raw_fd()))? != *parent {
+            bail!("isolation directory moved since registration");
+        }
+        let entry = entry_path(state, id)?;
+        let target = open_path(&entry, libc::O_RDONLY | libc::O_DIRECTORY)?;
+        let target_fd = PathBuf::from(format!("/proc/self/fd/{}", target.as_raw_fd()));
+        let name = Path::new(path.file_name().context("missing source name")?);
+        let current = open_at(dir.as_raw_fd(), name, libc::O_PATH)?.metadata()?;
+        if !source.matches(&current) || (current.ctime(), current.ctime_nsec()) != source.ctime {
+            bail!("source changed after scanning");
+        }
+        if !verified(&entry.join("sample"), evidence)? {
+            bail!("protected copy failed hash verification");
+        }
+        if vault_usage(&vault(state)?)?
+            .0
+            .saturating_add(evidence.bytes)
+            > MAX_VAULT
+        {
+            bail!("insufficient vault capacity to retain the original inode");
+        }
+        let moved = Path::new("original");
+        host::record(
+            state,
+            "events.jsonl",
+            serde_json::json!({
+                "timestamp_epoch": host::now(), "category": "isolation_requested", "id": id
+            }),
+        )?;
+        rename_noreplace(dir, name, &target, moved)?;
+        let result = (|| -> Result<()> {
+            let moved_handle = open_at(target.as_raw_fd(), moved, libc::O_PATH)?;
+            if !source.matches(&moved_handle.metadata()?) {
+                bail!("captured name no longer refers to the scanned inode");
+            }
+            let mut input = File::open(format!("/proc/self/fd/{}", moved_handle.as_raw_fd()))?;
+            if !verified_file(&mut input, evidence)? || !source.matches(&input.metadata()?) {
+                bail!("captured file no longer matches the scanned bytes");
+            }
+            // Preserve both names durably until explicit quarantine deletion.
+            target.sync_all()?;
+            dir.sync_all()?;
+            let marker = host::private_file(&target_fd.join("isolated"))?;
+            marker.sync_all()?;
+            target.sync_all()?;
+            Ok(())
+        })();
+        if let Err(error) = result {
+            if !target_fd.join("isolated").exists() {
+                rename_noreplace(&target, moved, dir, name).with_context(|| {
+                    format!("{error:#}; rollback blocked; original retained in {id}/original")
+                })?;
+                target.sync_all()?;
+                dir.sync_all()?;
+            }
+            return Err(error);
+        }
+        Ok(true)
+    }
+}
+
+fn rename_noreplace(old_dir: &File, old: &Path, new_dir: &File, new: &Path) -> Result<()> {
+    let old = CString::new(old.as_os_str().as_encoded_bytes())?;
+    let new = CString::new(new.as_os_str().as_encoded_bytes())?;
+    let result = unsafe {
+        libc::renameat2(
+            old_dir.as_raw_fd(),
+            old.as_ptr(),
+            new_dir.as_raw_fd(),
+            new.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+fn verified_file(file: &mut File, evidence: &Evidence) -> Result<bool> {
+    Ok(file.metadata()?.len() == evidence.bytes
+        && hash(&mut file.take(MAX_FILE + 1))? == evidence.sha256)
+}
+
+fn verified(path: &Path, evidence: &Evidence) -> Result<bool> {
+    verified_file(&mut open_regular(path, MAX_FILE)?, evidence)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -115,7 +337,13 @@ fn verdict(code: Option<i32>, output: &str) -> Result<Verdict> {
     }
 }
 
-fn scan_one(state: &Path, path: &Path, engine: Engine, rules: Option<&Path>) -> Result<String> {
+fn scan_one(
+    state: &Path,
+    path: &Path,
+    engine: Engine,
+    rules: Option<&Path>,
+    isolation: &Isolation,
+) -> Result<String> {
     let display = host::safe(&path.to_string_lossy());
     let mut source = open_regular(path, MAX_FILE)?;
     let before = source.metadata()?;
@@ -159,21 +387,39 @@ fn scan_one(state: &Path, path: &Path, engine: Engine, rules: Option<&Path>) -> 
             bytes,
             signature: signature.clone(),
             scanner: engine.program().into(),
+            original: Some(Original::new(path, &before)),
         };
         let id = if signature.starts_with("Heuristics.") || signature.starts_with("PUA.") {
             None
         } else {
             Some(save(state, stage, &evidence)?)
         };
+        let mut isolated = false;
+        let mut error = None;
+        if let Some(id) = &id {
+            match isolation.capture(state, path, id, &evidence) {
+                Ok(done) => isolated = done,
+                Err(problem) => error = Some(format!("{problem:#}")),
+            }
+        }
         host::record(
             state,
             "events.jsonl",
             serde_json::json!({
-                "category": "antivirus_signature", "evidence": evidence, "quarantine_copy": id
+                "category": "antivirus_signature", "evidence": evidence, "quarantine_copy": id,
+                "isolated": isolated, "isolation_error": error
             }),
         )?;
         let disposition = id
-            .map(|id| format!("protected copy {id}; original remains"))
+            .map(|id| {
+                if isolated {
+                    format!("isolated in {id}")
+                } else if let Some(error) = error {
+                    format!("protected copy {id}; isolation failed: {error}")
+                } else {
+                    format!("protected copy {id}; original remains")
+                }
+            })
             .unwrap_or_else(|| "heuristic/PUA; file unchanged".into());
         return Ok(format!(
             "DETECTED | {display} | {signature} | {disposition}"
@@ -208,6 +454,16 @@ fn scan_one(state: &Path, path: &Path, engine: Engine, rules: Option<&Path>) -> 
 }
 
 pub fn scan(state: &Path, root: &Path, engine: Engine, rules: Option<&Path>) -> Result<bool> {
+    scan_event(state, root, engine, rules, &Isolation::default())
+}
+
+pub fn scan_event(
+    state: &Path,
+    root: &Path,
+    engine: Engine,
+    rules: Option<&Path>,
+    isolation: &Isolation,
+) -> Result<bool> {
     if !Path::new(engine.program()).is_file() {
         bail!("{} is unavailable; no files scanned", engine.program());
     }
@@ -270,7 +526,7 @@ pub fn scan(state: &Path, root: &Path, engine: Engine, rules: Option<&Path>) -> 
             skipped += 1;
             continue;
         }
-        match scan_one(&state, entry.path(), engine, rules) {
+        match scan_one(&state, entry.path(), engine, rules, isolation) {
             Ok(result) if result.starts_with("NO MATCH") => {
                 clean += 1;
                 if !directory {
@@ -309,18 +565,30 @@ fn vault(state: &Path) -> Result<PathBuf> {
 
 fn save(state: &Path, stage: tempfile::NamedTempFile, evidence: &Evidence) -> Result<String> {
     let vault = vault(state)?;
-    let mut used = 0_u64;
-    for entry in fs::read_dir(&vault)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() {
-            continue;
+    let (used, entries) = vault_usage(&vault)?;
+    if let Some(source) = &evidence.original {
+        for entry in entries.iter().take(2048) {
+            let Some(id) = entry.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if entry_path(state, id).is_ok()
+                && let Ok(prior) = self::evidence(entry)
+                && prior.original.as_ref().is_some_and(|old| {
+                    old.path_bytes == source.path_bytes
+                        && old.device == source.device
+                        && old.inode == source.inode
+                        && old.ctime == source.ctime
+                })
+                && prior.signature == evidence.signature
+                && prior.sha256 == evidence.sha256
+                && verified(&entry.join("sample"), evidence).unwrap_or(false)
+            {
+                return Ok(id.to_owned());
+            }
         }
-        if let Ok(metadata) = fs::symlink_metadata(entry.path().join("sample")) {
-            used = used.saturating_add(metadata.len());
-        }
-        if used.saturating_add(evidence.bytes) > MAX_VAULT {
-            bail!("quarantine capacity reached");
-        }
+    }
+    if used.saturating_add(evidence.bytes) > MAX_VAULT || entries.len() >= 2048 {
+        bail!("quarantine capacity reached");
     }
     let entry = tempfile::Builder::new()
         .prefix("q-")
@@ -337,8 +605,30 @@ fn save(state: &Path, stage: tempfile::NamedTempFile, evidence: &Evidence) -> Re
         .context("missing quarantine ID")?
         .to_string_lossy()
         .into_owned();
+    File::open(entry.path())?.sync_all()?;
+    File::open(&vault)?.sync_all()?;
+    File::open(state)?.sync_all()?;
     let _ = entry.keep();
     Ok(id)
+}
+
+fn vault_usage(vault: &Path) -> Result<(u64, Vec<PathBuf>)> {
+    let mut used = 0_u64;
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(vault)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        if let Ok(metadata) = fs::symlink_metadata(entry.path().join("sample")) {
+            used = used.saturating_add(metadata.len());
+        }
+        if let Ok(metadata) = fs::symlink_metadata(entry.path().join("original")) {
+            used = used.saturating_add(metadata.len());
+        }
+        entries.push(entry.path());
+    }
+    Ok((used, entries))
 }
 
 fn entry_path(state: &Path, id: &str) -> Result<PathBuf> {
@@ -370,10 +660,19 @@ pub fn list(state: &Path) -> Result<Vec<String>> {
         let record = entry_path(state, &id).and_then(|path| evidence(&path));
         lines.push(match record {
             Ok(record) => format!(
-                "{id} | {} | SHA-256 {} | {}",
+                "{id} | {} | SHA-256 {} | {}{}",
                 host::safe(&record.signature),
                 record.sha256,
-                host::safe(&record.source_display)
+                host::safe(&record.source_display),
+                if entry.path().join("original").symlink_metadata().is_ok() {
+                    if entry.path().join("isolated").is_file() {
+                        " | isolated"
+                    } else {
+                        " | retained original: manual recovery required"
+                    }
+                } else {
+                    " | copy"
+                }
             ),
             Err(_) => format!("{} | unreadable quarantine metadata", host::safe(&id)),
         });
@@ -429,6 +728,12 @@ pub fn delete(state: &Path, id: &str) -> Result<()> {
     if hash(&mut (&mut sample).take(MAX_FILE + 1))? != expected.sha256 {
         bail!("quarantine sample does not match metadata");
     }
+    let original = entry.join("original");
+    let isolated = entry.join("isolated");
+    let has_original = original.symlink_metadata().is_ok();
+    if has_original && (!isolated.is_file() || !verified(&original, &expected)?) {
+        bail!("original requires manual recovery; nothing was deleted");
+    }
     host::record(
         state,
         "events.jsonl",
@@ -436,6 +741,12 @@ pub fn delete(state: &Path, id: &str) -> Result<()> {
             "timestamp_epoch": host::now(), "category": "quarantine_delete_requested", "id": id,
         }),
     )?;
+    if has_original {
+        fs::remove_file(original)?;
+    }
+    if isolated.is_file() {
+        fs::remove_file(isolated)?;
+    }
     fs::remove_file(entry.join("sample"))?;
     fs::remove_file(entry.join("metadata.json"))?;
     fs::remove_dir(entry)?;
@@ -488,6 +799,7 @@ mod tests {
             bytes: 7,
             signature: "test".into(),
             scanner: "unit test".into(),
+            original: None,
         };
         let id = save(dir.path(), staged, &record).unwrap();
         let output = tempfile::tempdir().unwrap();
@@ -498,5 +810,57 @@ mod tests {
         assert!(delete(dir.path(), "../").is_err());
         delete(dir.path(), &id).unwrap();
         assert_eq!(list(dir.path()).unwrap(), ["No quarantine copies."]);
+    }
+
+    #[test]
+    fn isolates_verified_inode_and_refuses_a_replacement_or_corrupt_copy() {
+        if host::uid() == 0 {
+            return;
+        }
+        let temp = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let state = temp.path().join("state");
+        let watch = temp.path().join("Downloads");
+        host::private_dir(&state).unwrap();
+        host::private_dir(&watch).unwrap();
+        let scope = Isolation::validate(&state, std::slice::from_ref(&watch), temp.path()).unwrap();
+        assert!(Isolation::validate(&state, &[temp.path().to_owned()], temp.path()).is_err());
+        let source = watch.join("sample");
+        fs::write(&source, b"example").unwrap();
+        let original = Original::new(&source, &fs::metadata(&source).unwrap());
+        let record = Evidence {
+            timestamp_epoch: 1,
+            source_display: "sample".into(),
+            sha256: hash(&mut b"example".as_slice()).unwrap(),
+            bytes: 7,
+            signature: "test signature".into(),
+            scanner: "unit test".into(),
+            original: Some(original),
+        };
+        let make_copy = || {
+            let mut stage = tempfile::NamedTempFile::new_in(&state).unwrap();
+            stage.write_all(b"example").unwrap();
+            save(&state, stage, &record).unwrap()
+        };
+        let id = make_copy();
+        assert_eq!(make_copy(), id);
+        let entry = entry_path(&state, &id).unwrap();
+        fs::write(entry.join("sample"), b"corrupt").unwrap();
+        assert!(scope.capture(&state, &source, &id, &record).is_err());
+        assert_eq!(fs::read(&source).unwrap(), b"example");
+        fs::write(entry.join("sample"), b"example").unwrap();
+        assert!(scope.capture(&state, &source, &id, &record).unwrap());
+        assert!(!source.exists());
+        assert_eq!(
+            fs::metadata(entry.join("original")).unwrap().ino(),
+            record.original.as_ref().unwrap().inode
+        );
+        fs::write(&source, b"innocent replacement").unwrap();
+        assert!(scope.capture(&state, &source, &id, &record).is_err());
+        assert!(restore(&state, &id, &source).is_err());
+        assert_eq!(fs::read(&source).unwrap(), b"innocent replacement");
+        delete(&state, &id).unwrap();
     }
 }

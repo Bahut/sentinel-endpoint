@@ -17,6 +17,7 @@ pub fn run(
     downloads: &[PathBuf],
     engine: scan::Engine,
     rules: Option<&Path>,
+    isolation: &scan::Isolation,
 ) -> Result<()> {
     let gate = host::private_file(&state.join("collector.lock"))?;
     host::lock(&gate, true).context("collector already running")?;
@@ -90,7 +91,7 @@ pub fn run(
         {
             pending.remove(&path);
             if path.is_file()
-                && let Err(error) = scan::scan(state, &path, engine, rules)
+                && let Err(error) = scan::scan_event(state, &path, engine, rules, isolation)
             {
                 eprintln!("Automatic scan: {error:#}");
             }

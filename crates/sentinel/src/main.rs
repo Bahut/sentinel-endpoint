@@ -47,6 +47,9 @@ enum Action {
     Monitor {
         #[arg(long)]
         watch: Vec<std::path::PathBuf>,
+        /// Isolate confirmed hits directly inside this explicitly selected directory.
+        #[arg(long)]
+        isolate_dir: Vec<std::path::PathBuf>,
         #[arg(long)]
         daemon: bool,
         #[arg(long)]
@@ -161,6 +164,7 @@ fn main() -> Result<()> {
         Action::Logs => host::history(&host::state()?, "events.jsonl")?,
         Action::Monitor {
             mut watch,
+            isolate_dir,
             daemon,
             yara_rules,
         } => {
@@ -169,7 +173,7 @@ fn main() -> Result<()> {
             {
                 watch.push(std::path::PathBuf::from(home).join("Downloads"));
             }
-            let watch = watch
+            let mut watch = watch
                 .iter()
                 .map(std::path::absolute)
                 .collect::<std::io::Result<Vec<_>>>()?;
@@ -178,7 +182,10 @@ fn main() -> Result<()> {
             } else {
                 scan::Engine::Clamav
             };
-            return service::run(&host::state()?, &watch, engine, yara_rules.as_deref());
+            let state = host::state()?;
+            let isolation = scan::Isolation::new(&state, &isolate_dir)?;
+            watch.extend(isolation.roots());
+            return service::run(&state, &watch, engine, yara_rules.as_deref(), &isolation);
         }
         Action::Integrity { action } => {
             let state = host::state()?;

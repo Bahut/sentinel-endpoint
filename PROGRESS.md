@@ -2,6 +2,11 @@
 
 Working directory: `~/sentinel`. Rustup stable is in `~/.cargo/bin`.
 
+## 0.2 — Active Endpoint Protection
+
+- Fedora 44 repoquery found ClamAV 1.4.7 and YARA 4.5.5. Prior sudo invocation needed authentication and the old repository metadata fetch timed out. Retried via terminal with only official Fedora HTTPS mirrors, following package-install approval; service activation requires separate approval.
+- Scoped isolation now keeps both a verified non-executable sample and the moved original inode. Unit tests cover hash failure, duplicate samples, no-overwrite, and replacement preservation. Pending real-engine and host activation checks.
+
 ## Completed
 
 - Host inspection and threat model: [details](tasks/plan.md). Active PipeWire, WirePlumber, host firewall and MAC active. RTX 4050 uses nouveau. ClamAV, YARA and `nvidia-smi` are absent.
