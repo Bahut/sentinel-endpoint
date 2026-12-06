@@ -1,4 +1,4 @@
-use crate::{health, host, incidents, integrity, privacy, scan};
+use crate::{config, health, host, incidents, integrity, privacy, scan};
 use anyhow::{Context, Result};
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,7 @@ use std::{
 };
 
 #[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Heartbeat {
     pub timestamp: u64,
     pub engine: String,
@@ -29,6 +30,13 @@ pub struct Heartbeat {
     pub completed_scans: u64,
     pub detections: u64,
     pub last_scan_error: Option<String>,
+    /// Direktori yang benar-benar diamati dan pengecualian aktif (maks. 32 entri tiap daftar).
+    pub roots: Vec<String>,
+    pub exclusions: Vec<String>,
+    pub config_warnings: Vec<String>,
+    pub quick_scan: String,
+    pub last_quick_scan: u64,
+    pub quick_scan_files: u64,
 }
 
 pub fn read_heartbeat(state: &Path) -> Result<Option<Heartbeat>> {
@@ -90,6 +98,12 @@ pub fn run(
         isolation_roots: isolation.roots().count(),
         ..Heartbeat::default()
     };
+    let base_exclusions = exclusions;
+    let mut exclusions = base_exclusions.to_vec();
+    let base_roots = downloads.to_vec();
+    let mut downloads = base_roots.clone();
+    let mut quick_hours = config::MonitorConfig::default().quick_hours;
+    let mut next_quick = next_refresh + Duration::from_secs(600);
     let mut prior_integrity = Vec::new();
     let mut prior_incidents = BTreeSet::new();
     let mut prior_privacy = BTreeSet::new();
@@ -115,11 +129,32 @@ pub fn run(
                     mounts.clone()
                 }
             };
-            let added = refresh(&mut watcher, &mut watched, downloads, &media, exclusions);
+            let monitor = config::load(state);
+            downloads.retain(|path| base_roots.contains(path));
+            downloads.extend(
+                monitor
+                    .watch
+                    .iter()
+                    .filter(|p| !base_roots.contains(*p))
+                    .cloned(),
+            );
+            exclusions = base_exclusions
+                .iter()
+                .cloned()
+                .chain(monitor.exclude.iter().cloned())
+                .collect();
+            quick_hours = monitor.quick_hours;
+            heartbeat.config_warnings = monitor.warnings.iter().take(8).cloned().collect();
+            heartbeat.exclusions = exclusions
+                .iter()
+                .take(32)
+                .map(|p| host::safe(&p.to_string_lossy()))
+                .collect();
+            let added = refresh(&mut watcher, &mut watched, &downloads, &media, &exclusions);
             for mount in media.iter().filter(|mount| {
                 watched.contains_key(*mount) && (!mounts.contains(*mount) || added.contains(*mount))
             }) {
-                seed_mount(&mut pending, mount, state, exclusions);
+                seed_mount(&mut pending, mount, state, &exclusions);
             }
             mounts = media
                 .into_iter()
@@ -146,12 +181,50 @@ pub fn run(
         if now >= next_heartbeat {
             heartbeat.timestamp = host::now();
             heartbeat.watched = watched.len();
+            heartbeat.roots = watched
+                .keys()
+                .take(32)
+                .map(|p| host::safe(&p.to_string_lossy()))
+                .collect();
+            heartbeat.quick_scan = match quick_hours {
+                None => "dimatikan".into(),
+                Some(h) => format!("setiap {h} jam; hanya saat sistem idle"),
+            };
             heartbeat.removable = mounts.len();
             heartbeat.queued = pending.len();
             let mut stage = tempfile::NamedTempFile::new_in(state)?;
             serde_json::to_writer(stage.as_file_mut(), &heartbeat)?;
             stage.persist(state.join("collector-status.json"))?;
             next_heartbeat = now + Duration::from_secs(20);
+        }
+        if let Some(hours) = quick_hours
+            && now >= next_quick
+        {
+            if config::system_resources_allow() {
+                let roots: Vec<PathBuf> = watched
+                    .keys()
+                    .filter(|p| !mounts.contains(*p))
+                    .cloned()
+                    .collect();
+                let files = config::quick_candidates(&roots, state, &exclusions, 64);
+                let queued = files
+                    .into_iter()
+                    .filter(|file| schedule(&mut pending, file.clone()))
+                    .count() as u64;
+                heartbeat.last_quick_scan = host::now();
+                heartbeat.quick_scan_files = queued;
+                let _ = host::record(
+                    state,
+                    "events.jsonl",
+                    serde_json::json!({
+                        "category": "quick_scan", "timestamp_epoch": host::now(), "queued": queued,
+                        "roots": roots.len(), "interval_hours": hours,
+                    }),
+                );
+                next_quick = now + Duration::from_secs(u64::from(hours) * 3600);
+            } else {
+                next_quick = now + Duration::from_secs(600);
+            }
         }
         if now >= next_health {
             host::record(state, "telemetry.jsonl", health::snapshot())?;
@@ -242,7 +315,7 @@ pub fn run(
         match receive.recv_timeout(Duration::from_secs(1)) {
             Ok(Ok(event)) => {
                 heartbeat.coverage_loss +=
-                    u64::from(enqueue(&mut pending, event, state, &watched, exclusions));
+                    u64::from(enqueue(&mut pending, event, state, &watched, &exclusions));
             }
             Ok(Err(error)) => {
                 eprintln!("Filesystem monitor reported missed or inaccessible events: {error}");

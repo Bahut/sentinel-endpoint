@@ -1,7 +1,7 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use sentinel::{
-    dashboard, diagnosis, health, host, incidents, integrity, network, privacy, scan, service,
+    config, dashboard, diagnosis, health, host, incidents, integrity, network, privacy, scan, service,
     status,
 };
 
@@ -84,6 +84,28 @@ enum Action {
         #[arg(long)]
         previous: bool,
     },
+    /// Lihat atau ubah direktori pemantauan tambahan, pengecualian, dan pemindaian cepat.
+    Config {
+        #[command(subcommand)]
+        action: Option<ConfigAction>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConfigAction {
+    Watch {
+        #[arg(long)]
+        remove: bool,
+        /// Documents, Desktop, atau jalur absolut direktori milik Anda.
+        target: String,
+    },
+    Exclude {
+        #[arg(long)]
+        remove: bool,
+        path: std::path::PathBuf,
+    },
+    /// Interval jam (1–168) atau `off`.
+    Quick { interval: String },
 }
 
 #[derive(Subcommand)]
@@ -182,6 +204,35 @@ fn main() -> Result<()> {
             vec!["Recorded one local health sample.".into()]
         }
         Action::Report { previous } => diagnosis::report(&host::state()?, previous),
+        Action::Config { action } => {
+            let state = host::state()?;
+            let result = match action {
+                None => config::load(&state),
+                Some(ConfigAction::Watch { remove, target }) => {
+                    let path = if matches!(target.as_str(), "Documents" | "Desktop") {
+                        config::standard_dir(&target)?
+                    } else {
+                        std::path::PathBuf::from(&target)
+                    };
+                    config::set_watch(&state, &path, !remove)?
+                }
+                Some(ConfigAction::Exclude { remove, path }) => config::set_exclude(&state, &path, !remove)?,
+                Some(ConfigAction::Quick { interval }) => config::set_quick(
+                    &state,
+                    if interval == "off" { None } else { Some(interval.parse()?) },
+                )?,
+            };
+            let mut lines = vec!["Direktori bawaan: ~/Downloads atau --watch/--isolate-dir pada unit layanan.".to_string()];
+            lines.extend(result.watch.iter().map(|p| format!("watch {}", host::safe(&p.to_string_lossy()))));
+            lines.extend(result.exclude.iter().map(|p| format!("exclude {}", host::safe(&p.to_string_lossy()))));
+            lines.push(match result.quick_hours {
+                Some(h) => format!("quick-scan setiap {h} jam saat idle"),
+                None => "quick-scan dimatikan".into(),
+            });
+            lines.extend(result.warnings);
+            lines.push("Kolektor membaca perubahan dalam ≤15 detik; isolasi otomatis tetap hanya untuk --isolate-dir.".into());
+            lines
+        }
         Action::Logs => host::history(&host::state()?, "events.jsonl")?,
         Action::Incidents => incidents::report(&host::state()?)?,
         Action::Monitor {
