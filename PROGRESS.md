@@ -1,18 +1,20 @@
-# Progress
+# Progres SENTINEL
 
-Working directory: `~/sentinel`. Rustup stable is in `~/.cargo/bin`.
+Direktori proyek: `~/sentinel`. Rustup stable tersedia di `~/.cargo/bin`.
 
 ## 0.2 — Active Endpoint Protection
 
-- Fedora 44 repoquery found ClamAV 1.4.7 and YARA 4.5.5. Prior sudo invocation needed authentication and the old repository metadata fetch timed out. Retried via terminal with only official Fedora HTTPS mirrors, following package-install approval; service activation requires separate approval.
-- The approved Fedora packages and vendor units are installed. FreshClam updated daily signatures from 28189 to 28203, tested the database and notified clamd. Local socket ACL grants the desktop user access without a group change.
-- SELinux blocked `SCM_RIGHTS` descriptor passing. Switched desktop scanner and vendor fanotify service to local socket streaming; EICAR passed on the host with MAC enforcement active. Fanotify logged EICAR in Downloads in observation mode.
-- Scoped isolation now keeps both a verified non-executable sample and the moved original inode. Unit and host clamd tests cover hash failure, duplicate samples, actual isolation, no-overwrite restoration, replacement preservation and confirmed deletion.
-- Inotify now reports scanner failures and coverage gaps, checks mountinfo, queues a bounded initial removable inventory and respects path/SHA-256 exclusions. Mount inventory and exclusions have fixture tests; physical USB remains untested.
-- Privacy separates playback monitors from hardware inputs and recognizes Hyprland portal video nodes using active links plus the source client executable. Tests include spoofed and matching portal identities; the live PipeWire graph remains readable. Physical screen sharing was not initiated.
-- Diagnostics now persist PSI history, battery, AC/USB power, temperatures and NVIDIA runtime power state with durable writes and preserved security-log archives. Live BAT1/ACAD and suspended nouveau GPU readings verified. Repeated PSI samples are reported as evidence, not proof of a crash cause.
+- Setelah autentikasi sudo di terminal, transaksi berhasil melalui repositori HTTPS resmi Fedora 44. Percobaan sebelumnya menemui permintaan autentikasi dan timeout pengambilan metadata.
+- ClamAV 1.4.7, YARA 4.5.5, clamd, clamonacc dan FreshClam terpasang. FreshClam memperbarui tanda tangan dari 28189 ke 28203, memvalidasi database, dan memberi tahu clamd. ACL membatasi akses socket ke pengguna desktop tanpa perubahan grup.
+- SELinux menolak pengiriman descriptor `SCM_RIGHTS`. SENTINEL dan clamonacc berhasil mendeteksi EICAR melalui streaming socket Unix lokal dengan MAC policy aktif. Fanotify mencatat EICAR di Downloads dalam mode observasi.
+- Isolasi menyimpan salinan non-eksekutabel terverifikasi dan inode asli yang dipindahkan. Uji unit dan clamd host mencakup hash salah, duplikasi, isolasi, pemulihan tanpa menimpa, file pengganti, dan penghapusan terkonfirmasi.
+- Inotify melaporkan kegagalan serta celah cakupan. `/proc/self/mountinfo` digunakan untuk inventaris awal media lepas. Pengecualian jalur dan SHA-256 diuji dengan fixture; USB fisik belum diuji.
+- Pemantauan privasi membedakan monitor playback dari input perangkat. Identifikasi portal Hyprland memakai link aktif dan executable klien. Uji mencakup identitas palsu serta identitas yang cocok; layar fisik tidak dibagikan.
+- Diagnostik menyimpan PSI, baterai, daya AC/USB, suhu, dan status daya NVIDIA. Pembacaan BAT1, ACAD, dan GPU nouveau dalam keadaan suspended diverifikasi. Korelasi PSI merupakan bukti tekanan sumber daya, bukan bukti penyebab crash. Arsip log keamanan dipertahankan.
+- Tampilan Overview, Scanner, dan Privacy menyegarkan data otomatis. `sentinel status` diverifikasi terhadap respons daemon, umur database, dan status layanan host.
+- Rilis 0.2.0 lolos `fmt`, Clippy, 19 tes unit, 1 tes jaringan, dan 2 uji integrasi antivirus host. Dashboard lolos uji PTY. `sentinel.service` terpasang, aktif, dan enabled pada `graphical-session.target`, dengan satu root isolasi yang disetujui: `Downloads`.
 
-## Completed
+## Riwayat 0.1
 
 - Host inspection and threat model: [details](tasks/plan.md). Active PipeWire, WirePlumber, host firewall and MAC active. RTX 4050 uses nouveau. ClamAV, YARA and `nvidia-smi` are absent.
 - Health: verified live PSI, memory, process and NVIDIA driver reporting, previous-boot journal access, and diagnostic classifier tests. GPU utilization/VRAM unavailable on this driver.
@@ -25,11 +27,6 @@ Working directory: `~/sentinel`. Rustup stable is in `~/.cargo/bin`.
 - Deployment: user installer/uninstaller tested in a temporary HOME. User unit and separate system sample service/timer passed `systemd-analyze verify` with staged executable paths. Two consecutive boot samples emitted exactly one previous-boot event. Services were not activated.
 - Diagnostics: live persistent RSS sample and previous-boot journal check. Trend fixtures verify sustained growth detection and separation of reused PIDs and boots.
 
-## In progress
+## Tertunda
 
-- Authorized DNF transaction did not complete; tools were instead verified in a temporary namespace. No system unit was activated.
-
-## Remaining
-
-- Physical removable-device test, `clamonacc`/`freshclam` activation and end-to-end service deployment.
-- Original-file containment and optional Tauri.
+- Uji dengan perangkat USB fisik, pengamatan screen share Wayland langsung, dan aktivasi unit diagnostik tingkat sistem. Tauri ditunda.

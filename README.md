@@ -10,7 +10,7 @@ target/debug/sentinel doctor
 target/debug/sentinel dashboard
 ```
 
-Use left/right to switch views, up/down to scroll, `r` to refresh and `q` to quit. Review findings in the dashboard; file actions are explicit CLI commands.
+Use left/right to switch views, up/down to scroll, `h`/`l` to pan, `r` to refresh and `q` to quit. Overview, Scanner and Privacy refresh every 15 seconds while visible. Review findings in the dashboard; file actions are explicit CLI commands.
 
 ```bash
 sentinel status
@@ -44,7 +44,7 @@ The session collector samples privacy every 15 seconds and health once per minut
 
 `sentinel network baseline` saves currently visible non-loopback listeners and bound UDP endpoints. Later snapshots label new endpoints. Put one exact peer IP per line in `watch-ips.txt` (mode 0600) to flag configured peers. Socket snapshots do not establish which side initiated a connection.
 
-State lives in `$XDG_STATE_HOME/sentinel` or `~/.local/state/sentinel`. Each JSONL stream keeps its current and previous segment, about 1 MiB per segment. Quarantine is capped by sample size and does not age out automatically. [Trusted-app settings](deploy/trusted-apps.example.txt) are opt-in. State belongs to the desktop user; it cannot provide tamper-proof audit history against another process running as that user.
+State lives in `$XDG_STATE_HOME/sentinel` or `~/.local/state/sentinel`. Telemetry keeps the current and previous segment, about 1 MiB each. Security events rotate into `events-archive/` without deleting old records. Quarantine is capped and does not age out automatically. [Trusted-app settings](deploy/trusted-apps.example.txt) are opt-in. State belongs to the desktop user; it cannot provide tamper-proof audit history against another process running as that user.
 
 ## Optional user service
 
@@ -54,7 +54,7 @@ systemctl --user daemon-reload
 systemctl --user enable --now sentinel.service
 ```
 
-The installer only places user files. Service startup on login depends on the desktop activating `graphical-session.target`; confirm that on your session before relying on it. The unit has no elevated privileges. It doesn't change SELinux, firewalld, kernel settings or groups. To roll back:
+The installer only places user files. Service startup on login depends on the desktop activating `graphical-session.target`; confirm that on your session before relying on it. The unit uses clamd and has no elevated privileges. To opt into automatic isolation, review and install the [example user drop-in](deploy/sentinel.service.d/example.conf) in `$XDG_CONFIG_HOME/systemd/user/sentinel.service.d/` (default `$HOME/.config/systemd/user/sentinel.service.d/`) before starting the service. It doesn't change SELinux, firewalld, kernel settings or groups. To roll back:
 
 ```bash
 systemctl --user disable --now sentinel.service
@@ -63,6 +63,8 @@ systemctl --user daemon-reload
 ```
 
 Optional system deployment: `deploy/sentinel-system.service` and `.timer` are separate read-only diagnostics units. An administrator must install the release binary as a root-owned, non-user-writable `/usr/local/libexec/sentinel` and install/enable the system units separately. The system sampler uses a dynamic user with journal read access, no Linux capabilities, and separate private state at `/var/lib/sentinel-system/sentinel`. It offers no privileged IPC and does not scan the desktop or change system settings. These units are not enabled by `install.sh`.
+
+The Fedora workstation deployment additionally uses two vendor systemd drop-ins: `clamd@scan.service.d/50-sentinel-socket.conf` to reapply the desktop user's Unix-socket ACL after restart, and `clamav-clamonacc.service.d/50-sentinel-stream.conf` to use local streaming in observation mode. Copies of the previous `/etc/clamd.d/scan.conf` and `/etc/freshclam.conf` are retained alongside them with suffix `.sentinel-0.2.bak`. Rolling back those vendor settings is separate from SENTINEL's user uninstall: stop the three vendor units, review and restore the backups, remove only the two SENTINEL-specific vendor overrides, and reload the system manager. User and vendor journals are independent.
 
 Recent RSS histories flag sustained growth in the largest processes as low-confidence evidence. A cache or normal workload can look like a leak, and a process outside the sampled top 12 is not covered.
 
