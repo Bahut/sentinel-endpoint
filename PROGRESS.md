@@ -6,6 +6,8 @@ Direktori proyek: `~/sentinel`. Rustup stable tersedia di `~/.cargo/bin`.
 
 - Audit statis terpisah dari klaim v0.2 meninjau argv subprocess, socket clamd, kebijakan polkit, pidfd, scope isolasi, file state, karantina, dan unit systemd. Tidak ditemukan jalur shell dari input pengguna pada helper Rust yang ditinjau; otorisasi firewall tetap pada firewalld/polkit. Ini bukan audit vendor eksternal.
 - Perbaikan awal: state menolak symlink di seluruh komponen dan membuka inode regular yang dipin sebelum I/O; baris log parsial tidak dibuang. Operasi karantina memvalidasi izin, link dan identitas inode; pemulihan menolak direktori bersama. Operasi pemindaian/karantina melalui CLI menolak root. `fmt`, Clippy dan tes workspace lulus.
+- `cargo-audit` 0.23.0 memeriksa 134 dependensi lockfile terhadap 1.617 advisory RustSec tanpa melaporkan temuan. Arsip biner resmi pembantu audit diverifikasi dengan SHA-256 sebelum dijalankan.
+- `sentinel incidents` dan kolektor menggabungkan autentikasi SSH, listener baru dibanding baseline, peer watchlist, executable sementara/terhapus, dan perubahan persistensi. Uji fixture mencakup korelasi alamat serta jendela waktu dan membedakan `SYN-SENT` dari arah koneksi yang tidak diketahui. Sinyal tidak memicu tindakan otomatis.
 
 ## 0.2 — Active Endpoint Protection
 

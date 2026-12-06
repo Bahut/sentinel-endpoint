@@ -1,6 +1,7 @@
 mod dashboard;
 mod health;
 mod host;
+mod incidents;
 mod integrity;
 mod network;
 mod privacy;
@@ -45,6 +46,7 @@ enum Action {
         boot_report: bool,
     },
     Logs,
+    Incidents,
     Monitor {
         #[arg(long)]
         watch: Vec<std::path::PathBuf>,
@@ -174,6 +176,7 @@ fn main() -> Result<()> {
             vec!["Recorded one local health sample.".into()]
         }
         Action::Logs => host::history(&host::state()?, "events.jsonl")?,
+        Action::Incidents => incidents::report(&host::state()?)?,
         Action::Monitor {
             mut watch,
             isolate_dir,

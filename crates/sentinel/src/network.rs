@@ -58,7 +58,7 @@ pub fn firewall(state: &Path, ip: IpAddr, zone: &str, seconds: u32) -> Result<St
     })
 }
 
-fn sockets() -> Result<String> {
+pub fn sockets() -> Result<String> {
     host::text("/usr/bin/ss", &["-H", "-a", "-n", "-t", "-u", "-p"], 5)
 }
 
@@ -82,32 +82,7 @@ pub fn baseline(state: &Path) -> Result<Vec<String>> {
 
 pub fn report(state: &Path) -> Result<Vec<String>> {
     let sockets = sockets()?;
-    let baseline_file = state.join("network-baseline.json");
-    let baseline: Option<BTreeSet<String>> = if baseline_file.try_exists()? {
-        Some(serde_json::from_reader(
-            host::private_file(&baseline_file)?.take(256 * 1024),
-        )?)
-    } else {
-        None
-    };
-    let mut watch_ips = BTreeSet::new();
-    let watchlist = state.join("watch-ips.txt");
-    if watchlist.try_exists()? {
-        let mut text = String::new();
-        host::private_file(&watchlist)?
-            .take(64 * 1024 + 1)
-            .read_to_string(&mut text)?;
-        if text.len() > 64 * 1024 {
-            bail!("watch-ips.txt exceeds the size limit");
-        }
-        for line in text
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        {
-            watch_ips.insert(line.parse::<IpAddr>()?.to_canonical());
-        }
-    }
+    let (baseline, watch_ips) = policy(state)?;
     let mut lines = vec![
         "Socket snapshot: process attribution may be hidden by permissions.".into(),
         "Non-loopback listeners are exposure observations; firewalld policy is separate.".into(),
@@ -135,14 +110,7 @@ pub fn report(state: &Path) -> Result<Vec<String>> {
         },
         watch_ips.len()
     ));
-    match host::journal(&[
-        "--since=-24h",
-        "_COMM=sshd",
-        "+",
-        "_COMM=sshd-session",
-        "+",
-        "_COMM=sshd-auth",
-    ]) {
+    match ssh("--since=-24h") {
         Ok(entries) => {
             lines.push(format!(
                 "SSH: {} visible journal entries (last 24h, up to 350)",
@@ -165,6 +133,49 @@ pub fn report(state: &Path) -> Result<Vec<String>> {
     Ok(lines)
 }
 
+pub fn ssh(since: &str) -> Result<Vec<host::JournalEntry>> {
+    host::journal(&[
+        since,
+        "_SYSTEMD_UNIT=sshd.service",
+        "+",
+        "_EXE=/usr/sbin/sshd",
+        "+",
+        "_EXE=/usr/libexec/openssh/sshd-session",
+        "+",
+        "_EXE=/usr/libexec/openssh/sshd-auth",
+    ])
+}
+
+pub fn policy(state: &Path) -> Result<(Option<BTreeSet<String>>, BTreeSet<IpAddr>)> {
+    let baseline_file = state.join("network-baseline.json");
+    let baseline: Option<BTreeSet<String>> = if baseline_file.try_exists()? {
+        Some(serde_json::from_reader(
+            host::private_file(&baseline_file)?.take(256 * 1024),
+        )?)
+    } else {
+        None
+    };
+    let mut watch_ips = BTreeSet::new();
+    let watchlist = state.join("watch-ips.txt");
+    if watchlist.try_exists()? {
+        let mut text = String::new();
+        host::private_file(&watchlist)?
+            .take(64 * 1024 + 1)
+            .read_to_string(&mut text)?;
+        if text.len() > 64 * 1024 {
+            bail!("watch-ips.txt exceeds the size limit");
+        }
+        for line in text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        {
+            watch_ips.insert(line.parse::<IpAddr>()?.to_canonical());
+        }
+    }
+    Ok((baseline, watch_ips))
+}
+
 fn relevant_ssh(message: &str) -> bool {
     [
         "Failed password",
@@ -177,7 +188,7 @@ fn relevant_ssh(message: &str) -> bool {
     .any(|pattern| message.contains(pattern))
 }
 
-fn listener_key(line: &str) -> Option<String> {
+pub fn listener_key(line: &str) -> Option<String> {
     let mut fields = line.split_whitespace();
     let protocol = fields.next()?;
     let state = fields.next()?;
@@ -191,7 +202,7 @@ fn listener_key(line: &str) -> Option<String> {
     Some(format!("{protocol} {local}"))
 }
 
-fn address(endpoint: &str) -> Option<IpAddr> {
+pub fn address(endpoint: &str) -> Option<IpAddr> {
     endpoint
         .rsplit_once(':')?
         .0

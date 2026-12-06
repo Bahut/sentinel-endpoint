@@ -1,4 +1,4 @@
-use crate::{health, host, integrity, privacy, scan};
+use crate::{health, host, incidents, integrity, privacy, scan};
 use anyhow::{Context, Result};
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
@@ -82,6 +82,7 @@ pub fn run(
     let mut next_privacy = next_refresh;
     let mut next_health = next_refresh;
     let mut next_integrity = next_refresh;
+    let mut next_incidents = next_refresh;
     let mut next_heartbeat = next_refresh;
     let mut next_engine_probe = next_refresh;
     let mut heartbeat = Heartbeat {
@@ -90,6 +91,7 @@ pub fn run(
         ..Heartbeat::default()
     };
     let mut prior_integrity = Vec::new();
+    let mut prior_incidents = BTreeSet::new();
     let mut prior_privacy = BTreeSet::new();
     let mut pending = BTreeMap::new();
     let mut last_scan = Instant::now();
@@ -165,6 +167,12 @@ pub fn run(
                 }
             }
             next_integrity = now + Duration::from_secs(300);
+        }
+        if now >= next_incidents {
+            if let Err(error) = incidents::record(state, &mut prior_incidents, &prior_integrity) {
+                eprintln!("Incident evidence: {error:#}");
+            }
+            next_incidents = now + Duration::from_secs(60);
         }
         if heartbeat.engine_error.is_none()
             && last_scan.elapsed() >= Duration::from_secs(5)
