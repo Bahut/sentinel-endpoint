@@ -152,10 +152,14 @@ fn main() -> Result<()> {
             } else {
                 scan::Engine::Clamav
             };
-            if scan::scan(&state, &path, engine, yara_rules.as_deref())? {
-                std::process::exit(1);
+            match scan::scan(&state, &path, engine, yara_rules.as_deref()) {
+                Ok(false) => return Ok(()),
+                Ok(true) => std::process::exit(1),
+                Err(error) => {
+                    eprintln!("Scan failed: {error:#}");
+                    std::process::exit(2);
+                }
             }
-            return Ok(());
         }
         Action::Quarantine { action } => {
             let state = host::state()?;

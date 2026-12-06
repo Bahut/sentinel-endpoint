@@ -32,7 +32,7 @@ sentinel logs
 sentinel monitor
 ```
 
-For DNF-provided ClamAV tools and YARA, use Fedora package metadata to resolve `clamscan`, `clamdscan`, `clamonacc`, `freshclam` and `yara` before installing. Configure `freshclam` and the local clamd socket using Fedora's package instructions. `--daemon` uses `/etc/clamd.d/scan.conf` and Unix fd passing. No engine or signature update is installed or enabled by SENTINEL. An engine error or incomplete scan returns a failure and reports coverage.
+Fedora packages: `clamav`, `clamav-data`, `clamav-freshclam`, `clamd`, and `yara`. Configure `freshclam` and the local clamd socket using Fedora's package instructions. `--daemon` uses `/etc/clamd.d/scan.conf` and Unix fd passing. No engine or signature update is installed or enabled by SENTINEL. Scan exit codes: `0` no match, `1` detection or YARA observation, `2` error or incomplete scan.
 
 Non-heuristic ClamAV hits save a private non-executable copy plus SHA-256 and detection metadata. **The source remains in place**; the protected copy is for review and recovery. Heuristic, PUA and YARA matches are observations, with no automatic file changes. Restore never overwrites a destination and leaves the quarantine copy available. Permanent deletion affects only the identified stored copy and requires confirmation. Directory scanning skips links, mounted filesystems and kernel trees; system traversal runs as the caller and does not imply complete host coverage. Scan deep/large files manually with the vendor engine if the app's limits prevent coverage.
 
@@ -64,4 +64,6 @@ Uninstall preserves local history and quarantine. Privileged collection, `clamon
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
+# Only after ClamAV signatures and YARA are available:
+cargo test --locked --test antivirus -- --ignored
 ```
