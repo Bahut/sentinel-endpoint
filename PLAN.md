@@ -17,3 +17,9 @@ Use one Rust workspace with independently tested modules. Privileged actions req
 2. Quarantine: explicitly scoped desktop directories, durable verified copy first, atomic no-clobber rename into a private vault, inode/hash revalidation, rollback without overwrite. A failed rollback retains the original for manual recovery; no automatic deletion.
 3. Watcher: handle removable mounts and changed files with bounded queues and scan resource limits. Report coverage and readiness separately from installation.
 4. Improve capture attribution and boot/power diagnostics. Verify CLI, dashboard, units and scoped EICAR tests before the version bump. Tauri stays deferred.
+
+## 0.3 — Security Hardening and Advanced Endpoint Detection
+
+1. Tinjau ulang batas kepercayaan subprocess, state, karantina, socket clamd, pidfd, polkit, dan unit systemd. Jalankan RustSec terhadap lockfile. Uji regresi file dengan fixture lokal.
+2. Korelasikan autentikasi, perubahan listener/persistensi, dan proses yang teramati. Pisahkan bukti deteksi tanda tangan, observasi, dan dugaan; tidak ada respons otomatis dari heuristik.
+3. Perluas bukti pra-crash dan pemulihan, tampilkan metrik dan status yang benar-benar tersedia, lalu verifikasi rilis serta pengukuran konservatif pada host.

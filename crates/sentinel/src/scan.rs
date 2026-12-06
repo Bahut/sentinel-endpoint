@@ -7,7 +7,7 @@ use std::{
     fs::{self, File, Metadata},
     io::{self, Read},
     os::{
-        fd::{AsRawFd, FromRawFd},
+        fd::AsRawFd,
         unix::fs::{MetadataExt, PermissionsExt},
     },
     path::{Path, PathBuf},
@@ -45,43 +45,20 @@ fn local_clamd_only() -> Result<()> {
     Ok(())
 }
 
-#[repr(C)]
-struct OpenHow {
-    flags: u64,
-    mode: u64,
-    resolve: u64,
-}
-
 fn open_path(path: &Path, flags: i32) -> Result<File> {
     open_at(libc::AT_FDCWD, path, flags)
 }
 
 fn open_at(dir: i32, path: &Path, flags: i32) -> Result<File> {
-    let name = CString::new(path.as_os_str().as_encoded_bytes())?;
-    let how = OpenHow {
-        flags: (flags | libc::O_CLOEXEC) as u64,
-        mode: 0,
-        resolve: 0x04,
-    };
-    // RESOLVE_NO_SYMLINKS covers every path component and implies NO_MAGICLINKS.
-    let fd = unsafe {
-        libc::syscall(
-            libc::SYS_openat2,
-            dir,
-            name.as_ptr(),
-            &how,
-            size_of::<OpenHow>(),
-        )
-    };
-    if fd < 0 {
-        return Err(io::Error::last_os_error().into());
-    }
-    // A successful open returns a new owned descriptor.
-    Ok(unsafe { File::from_raw_fd(fd as i32) })
+    Ok(host::open_at(dir, path, flags, 0)?)
 }
 
 pub fn open_regular(path: &Path, limit: u64) -> Result<File> {
-    let handle = open_path(path, libc::O_PATH)?;
+    open_regular_at(libc::AT_FDCWD, path, limit)
+}
+
+fn open_regular_at(dir: i32, path: &Path, limit: u64) -> Result<File> {
+    let handle = open_at(dir, path, libc::O_PATH)?;
     let metadata = handle.metadata()?;
     if !metadata.is_file() || metadata.len() > limit {
         bail!("not a regular file within the {limit}-byte limit");
@@ -317,7 +294,7 @@ impl Isolation {
             // Preserve both names durably until explicit quarantine deletion.
             target.sync_all()?;
             dir.sync_all()?;
-            let marker = host::private_file(&target_fd.join("isolated"))?;
+            let marker = host::private_file_at(target.as_raw_fd(), Path::new("isolated"))?;
             marker.sync_all()?;
             target.sync_all()?;
             Ok(())
@@ -766,10 +743,35 @@ fn entry_path(state: &Path, id: &str) -> Result<PathBuf> {
 }
 
 fn evidence(entry: &Path) -> Result<Evidence> {
-    Ok(serde_json::from_reader(open_regular(
-        &entry.join("metadata.json"),
+    let directory = open_path(entry, libc::O_RDONLY | libc::O_DIRECTORY)?;
+    read_evidence(&directory)
+}
+
+fn private_member(directory: &File, name: &str, limit: u64) -> Result<File> {
+    let file = open_regular_at(directory.as_raw_fd(), Path::new(name), limit)?;
+    let md = file.metadata()?;
+    if md.uid() != host::uid() || md.nlink() != 1 || md.mode() & 0o177 != 0 {
+        bail!("quarantine member {name} must be private, non-executable and single-linked");
+    }
+    Ok(file)
+}
+
+fn read_evidence(directory: &File) -> Result<Evidence> {
+    Ok(serde_json::from_reader(private_member(
+        directory,
+        "metadata.json",
         32 * 1024,
     )?)?)
+}
+
+fn quarantine_directory(state: &Path, id: &str) -> Result<(PathBuf, File)> {
+    let path = entry_path(state, id)?;
+    let directory = open_path(&path, libc::O_RDONLY | libc::O_DIRECTORY)?;
+    let md = directory.metadata()?;
+    if md.uid() != host::uid() || md.mode() & 0o077 != 0 {
+        bail!("unsafe quarantine directory");
+    }
+    Ok((path, directory))
 }
 
 pub fn list(state: &Path) -> Result<Vec<String>> {
@@ -807,12 +809,12 @@ pub fn list(state: &Path) -> Result<Vec<String>> {
 pub fn restore(state: &Path, id: &str, destination: &Path) -> Result<()> {
     let gate = host::private_file(&state.join("scan.lock"))?;
     host::lock(&gate, true)?;
-    let entry = entry_path(state, id)?;
-    let expected = evidence(&entry)?;
+    let (_, entry) = quarantine_directory(state, id)?;
+    let expected = read_evidence(&entry)?;
     let destination = std::path::absolute(destination)?;
     let parent = open_path(
         destination.parent().context("missing destination parent")?,
-        libc::O_PATH | libc::O_DIRECTORY,
+        libc::O_RDONLY | libc::O_DIRECTORY,
     )?;
     let target = destination
         .file_name()
@@ -822,7 +824,13 @@ pub fn restore(state: &Path, id: &str, destination: &Path) -> Result<()> {
     if resolved_parent.starts_with(fs::canonicalize(state)?) {
         bail!("cannot restore into SENTINEL state");
     }
-    let mut sample = open_regular(&entry.join("sample"), MAX_FILE)?;
+    let md = parent.metadata()?;
+    if md.uid() != host::uid() || md.mode() & 0o022 != 0 {
+        bail!(
+            "restore destination directory must be owned by this user and not writable by others"
+        );
+    }
+    let mut sample = private_member(&entry, "sample", MAX_FILE)?;
     let mut staged = tempfile::NamedTempFile::new_in(&descriptor_path)?;
     let count = io::copy(&mut (&mut sample).take(MAX_FILE + 1), &mut staged)?;
     if count != expected.bytes || hash(&mut staged.reopen()?)? != expected.sha256 {
@@ -830,6 +838,7 @@ pub fn restore(state: &Path, id: &str, destination: &Path) -> Result<()> {
     }
     staged.as_file().sync_all()?;
     staged.persist_noclobber(descriptor_path.join(target))?;
+    parent.sync_all()?;
     host::record(
         state,
         "events.jsonl",
@@ -842,17 +851,45 @@ pub fn restore(state: &Path, id: &str, destination: &Path) -> Result<()> {
 pub fn delete(state: &Path, id: &str) -> Result<()> {
     let gate = host::private_file(&state.join("scan.lock"))?;
     host::lock(&gate, true)?;
-    let entry = entry_path(state, id)?;
-    let expected = evidence(&entry)?;
-    let mut sample = open_regular(&entry.join("sample"), MAX_FILE)?;
+    let (path, entry) = quarantine_directory(state, id)?;
+    let expected = read_evidence(&entry)?;
+    let mut sample = private_member(&entry, "sample", MAX_FILE)?;
     if hash(&mut (&mut sample).take(MAX_FILE + 1))? != expected.sha256 {
         bail!("quarantine sample does not match metadata");
     }
-    let original = entry.join("original");
-    let isolated = entry.join("isolated");
-    let has_original = original.symlink_metadata().is_ok();
-    if has_original && (!isolated.is_file() || !verified(&original, &expected)?) {
-        bail!("original requires manual recovery; nothing was deleted");
+    let directory = PathBuf::from(format!("/proc/self/fd/{}", entry.as_raw_fd()));
+    let original = directory.join("original");
+    let isolated = directory.join("isolated");
+    let has_original = match original.symlink_metadata() {
+        Ok(_) => {
+            let mut file = open_regular_at(entry.as_raw_fd(), Path::new("original"), MAX_FILE)?;
+            let md = file.metadata()?;
+            if private_member(&entry, "isolated", 0).is_err()
+                || !expected
+                    .original
+                    .as_ref()
+                    .is_some_and(|item| item.matches(&md))
+                || !verified_file(&mut file, &expected)?
+            {
+                bail!("original requires manual recovery; nothing was deleted");
+            }
+            true
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.into()),
+    };
+    let marker = match isolated.symlink_metadata() {
+        Ok(_) => {
+            private_member(&entry, "isolated", 0)?;
+            true
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.into()),
+    };
+    let original_dir = entry.metadata()?;
+    let current = fs::symlink_metadata(&path)?;
+    if (original_dir.dev(), original_dir.ino()) != (current.dev(), current.ino()) {
+        bail!("quarantine directory changed; nothing was deleted");
     }
     host::record(
         state,
@@ -864,12 +901,12 @@ pub fn delete(state: &Path, id: &str) -> Result<()> {
     if has_original {
         fs::remove_file(original)?;
     }
-    if isolated.is_file() {
+    if marker {
         fs::remove_file(isolated)?;
     }
-    fs::remove_file(entry.join("sample"))?;
-    fs::remove_file(entry.join("metadata.json"))?;
-    fs::remove_dir(entry)?;
+    fs::remove_file(directory.join("sample"))?;
+    fs::remove_file(directory.join("metadata.json"))?;
+    fs::remove_dir(&path)?;
     host::record(
         state,
         "events.jsonl",

@@ -1,13 +1,36 @@
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::{
+    ffi::CString,
     fs,
-    io::{BufRead, BufReader, Read},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    io::{self, BufRead, BufReader, Read},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+    },
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
     time::{SystemTime, UNIX_EPOCH},
 };
+
+pub fn open_at(dir: i32, path: &Path, flags: i32, mode: u32) -> io::Result<fs::File> {
+    let path = CString::new(path.as_os_str().as_encoded_bytes())?;
+    // open_how ABI: flags, mode, RESOLVE_NO_SYMLINKS (includes magic links).
+    let how = [(flags | libc::O_CLOEXEC) as u64, u64::from(mode), 0x04];
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_openat2,
+            dir,
+            path.as_ptr(),
+            &how,
+            size_of_val(&how),
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { fs::File::from_raw_fd(fd as i32) })
+}
 
 pub fn now() -> u64 {
     SystemTime::now()
@@ -98,19 +121,52 @@ pub fn state() -> Result<PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
         .context("HOME is unset")?;
     fs::create_dir_all(&base)?;
+    let base = fs::canonicalize(base)?;
+    let metadata = fs::metadata(&base)?;
+    if metadata.uid() != uid() || metadata.mode() & 0o022 != 0 {
+        bail!("state base must be owned by the current user and not writable by other accounts");
+    }
     let path = base.join("sentinel");
     private_dir(&path)?;
     Ok(path)
 }
 
 pub fn private_file(path: &Path) -> Result<fs::File> {
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
+    private_file_at(libc::AT_FDCWD, path)
+}
+
+pub fn private_file_at(dir: i32, path: &Path) -> Result<fs::File> {
+    let reopen = |handle: fs::File| -> Result<fs::File> {
+        validate_private_file(&handle, path)?;
+        // Only the already validated regular inode can be opened for I/O.
+        Ok(fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(format!("/proc/self/fd/{}", handle.as_raw_fd()))?)
+    };
+    let file = match open_at(dir, path, libc::O_PATH, 0) {
+        Ok(handle) => reopen(handle)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            match open_at(
+                dir,
+                path,
+                libc::O_RDWR | libc::O_CREAT | libc::O_EXCL,
+                0o600,
+            ) {
+                Ok(file) => file,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    reopen(open_at(dir, path, libc::O_PATH, 0)?)?
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Err(error) => return Err(error.into()),
+    };
+    validate_private_file(&file, path)?;
+    Ok(file)
+}
+
+fn validate_private_file(file: &fs::File, path: &Path) -> Result<()> {
     let metadata = file.metadata()?;
     if !metadata.is_file()
         || metadata.uid() != uid()
@@ -119,7 +175,7 @@ pub fn private_file(path: &Path) -> Result<fs::File> {
     {
         bail!("unsafe state file: {}", path.display());
     }
-    Ok(file)
+    Ok(())
 }
 
 pub fn lock(file: &fs::File, nonblocking: bool) -> Result<()> {
@@ -157,7 +213,14 @@ pub fn record(state: &Path, file: &str, value: serde_json::Value) -> Result<()> 
         out = private_file(&path)?;
         new_segment = true;
     }
-    out.seek(SeekFrom::End(0))?;
+    if out.seek(SeekFrom::End(0))? != 0 {
+        let mut last = [0];
+        out.seek(SeekFrom::End(-1))?;
+        out.read_exact(&mut last)?;
+        if last[0] != b'\n' {
+            writeln!(out)?;
+        }
+    }
     writeln!(out, "{value}")?;
     out.sync_data()?;
     if new_segment {
@@ -241,6 +304,39 @@ pub fn journal_time(entry: &JournalEntry) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn private_state_rejects_symlink_ancestors_and_hard_links() {
+        let work = tempfile::tempdir().unwrap();
+        let folder = work.path().join("owned");
+        private_dir(&folder).unwrap();
+        let file = folder.join("state");
+        private_file(&file).unwrap();
+        let alias = work.path().join("alias");
+        std::os::unix::fs::symlink(&folder, &alias).unwrap();
+        assert!(private_file(&alias.join("state")).is_err());
+        fs::hard_link(&file, folder.join("hardlink")).unwrap();
+        assert!(private_file(&file).is_err());
+    }
+
+    #[test]
+    fn a_torn_log_record_does_not_corrupt_the_next_event() {
+        use std::io::Write;
+        let work = tempfile::tempdir().unwrap();
+        write!(
+            private_file(&work.path().join("events.jsonl")).unwrap(),
+            "{{\"partial\""
+        )
+        .unwrap();
+        record(
+            work.path(),
+            "events.jsonl",
+            serde_json::json!({"recovered": true}),
+        )
+        .unwrap();
+        let lines = history_raw(work.path(), "events.jsonl").unwrap();
+        assert_eq!(lines[0], "{\"partial\"");
+        assert_eq!(lines[1], r#"{"recovered":true}"#);
+    }
     #[test]
     fn rotation_preserves_security_history_and_keeps_current_log_readable() {
         let work = tempfile::tempdir().unwrap();

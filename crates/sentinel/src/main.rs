@@ -120,7 +120,15 @@ enum Network {
 }
 
 fn main() -> Result<()> {
-    let lines = match Cli::parse().command {
+    let command = Cli::parse().command;
+    if matches!(
+        command,
+        Action::Monitor { .. } | Action::Scan { .. } | Action::Quarantine { .. }
+    ) && (host::uid() == 0 || unsafe { libc::geteuid() } != host::uid())
+    {
+        anyhow::bail!("run scanning, monitoring and quarantine as the desktop user, without sudo");
+    }
+    let lines = match command {
         Action::Status => status::report(&host::state()?),
         Action::Doctor => doctor(),
         Action::Dashboard => return dashboard::run(host::state()?),
