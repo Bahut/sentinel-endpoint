@@ -29,13 +29,11 @@ pub struct Sample {
     pub boot: String,
     pub busy: u64,
     pub total: u64,
-    pub load1: f64,
+    pub load1: Option<f64>,
     pub ncpu: u64,
-    pub mem_total: u64,
-    pub mem_avail: u64,
-    pub swap_total: u64,
-    pub swap_free: u64,
-    pub psi: BTreeMap<String, (f64, f64)>,
+    pub memory: Option<(u64, u64)>,
+    pub swap: Option<(u64, u64)>,
+    pub psi: BTreeMap<String, (Option<f64>, Option<f64>)>,
     pub swap_pages: Option<u64>,
     pub oom: Option<u64>,
     pub temp_mc: Option<i64>,
@@ -47,16 +45,22 @@ pub struct Sample {
     pub gpu_runtime: Option<String>,
 }
 
-fn psi(text: &str) -> (f64, f64) {
+fn psi(text: &str) -> (Option<f64>, Option<f64>) {
     let avg = |kind: &str| {
         text.lines().find_map(|line| {
             let mut fields = line.split_whitespace();
             (fields.next()? == kind)
                 .then(|| fields.find_map(|f| f.strip_prefix("avg10=")?.parse::<f64>().ok()))
                 .flatten()
+                .filter(|value| (0.0..=100.0).contains(value))
         })
     };
-    (avg("some").unwrap_or(0.0), avg("full").unwrap_or(0.0))
+    (avg("some"), avg("full"))
+}
+
+fn used_percent(values: Option<(u64, u64)>) -> Option<f64> {
+    let (total, free) = values?;
+    (total > 0 && free <= total).then(|| 100.0 * (total - free) as f64 / total as f64)
 }
 
 pub fn parse_sample(line: &str) -> Option<Sample> {
@@ -67,36 +71,44 @@ pub fn parse_sample(line: &str) -> Option<Sample> {
         boot: v["boot_id"].as_str()?.replace('-', ""),
         ..Sample::default()
     };
-    let cpu: Vec<u64> = v["cpu_ticks_since_boot"]
-        .as_str()?
+    let cpu = v["cpu_ticks_since_boot"]
+        .as_str()
+        .unwrap_or_default()
         .split_whitespace()
         .skip(1)
+        // guest and guest_nice are already included in user and nice.
         .take(8)
-        .filter_map(|f| f.parse().ok())
-        .collect();
-    if cpu.len() >= 5 {
-        s.total = cpu.iter().sum();
-        s.busy = s.total.saturating_sub(cpu[3] + cpu[4]);
+        .map(str::parse::<u64>)
+        .collect::<Result<Vec<_>, _>>();
+    if let Ok(cpu) = cpu
+        && cpu.len() >= 5
+    {
+        s.total = cpu
+            .iter()
+            .try_fold(0_u64, |sum, &tick| sum.checked_add(tick))
+            .unwrap_or_default();
+        s.busy = s.total.saturating_sub(cpu[3].saturating_add(cpu[4]));
     }
     s.load1 = v["load_average"]
         .as_str()
         .and_then(|l| l.split_whitespace().next()?.parse().ok())
-        .unwrap_or(0.0);
+        .filter(|value: &f64| value.is_finite() && *value >= 0.0);
     s.ncpu = v["cpu_count"].as_u64().unwrap_or(0);
-    for line in v["memory"].as_array()?.iter().filter_map(Value::as_str) {
-        let n = line
-            .split_whitespace()
-            .nth(1)
-            .and_then(|x| x.parse().ok())
-            .unwrap_or(0);
-        match line.split(':').next() {
-            Some("MemTotal") => s.mem_total = n,
-            Some("MemAvailable") => s.mem_avail = n,
-            Some("SwapTotal") => s.swap_total = n,
-            Some("SwapFree") => s.swap_free = n,
-            _ => {}
-        }
-    }
+    let mem = |key: &str| {
+        v["memory"]
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_str)
+            .find_map(|line| {
+                line.strip_prefix(key)?
+                    .split_whitespace()
+                    .next()?
+                    .parse::<u64>()
+                    .ok()
+            })
+    };
+    s.memory = mem("MemTotal:").zip(mem("MemAvailable:"));
+    s.swap = mem("SwapTotal:").zip(mem("SwapFree:"));
     for (name, text) in v["pressure"].as_object().into_iter().flatten() {
         if let Some(text) = text.as_str() {
             s.psi.insert(name.clone(), psi(text));
@@ -106,7 +118,7 @@ pub fn parse_sample(line: &str) -> Option<Sample> {
     s.swap_pages = vm["pswpin"]
         .as_u64()
         .zip(vm["pswpout"].as_u64())
-        .map(|(a, b)| a + b);
+        .and_then(|(a, b)| a.checked_add(b));
     s.oom = vm["oom_kill"].as_u64();
     s.temp_mc = v["thermal_zones"]
         .as_array()
@@ -121,12 +133,19 @@ pub fn parse_sample(line: &str) -> Option<Sample> {
         .filter_map(|p| Some((p["start_ticks"].as_u64()?, p["name"].as_str()?.to_owned())))
         .collect();
     for (name, d) in v["disks"].as_object().into_iter().flatten() {
+        let (Some(read), Some(written), Some(io_ms)) = (
+            d["sectors_read"].as_u64(),
+            d["sectors_written"].as_u64(),
+            d["io_ms"].as_u64(),
+        ) else {
+            continue;
+        };
         s.disks.insert(
             name.clone(),
             Disk {
-                read: d["sectors_read"].as_u64().unwrap_or(0),
-                written: d["sectors_written"].as_u64().unwrap_or(0),
-                io_ms: d["io_ms"].as_u64().unwrap_or(0),
+                read,
+                written,
+                io_ms,
             },
         );
     }
@@ -173,7 +192,7 @@ pub fn rates(a: &Sample, b: &Sample) -> Option<Rates> {
     let cpu = b
         .total
         .checked_sub(a.total)
-        .filter(|t| *t > 0)
+        .filter(|t| a.total > 0 && *t > 0)
         .zip(b.busy.checked_sub(a.busy))
         .map(|(t, busy)| (100.0 * busy as f64 / t as f64).min(100.0));
     let swap_pps = b
@@ -365,8 +384,8 @@ pub fn rank(ctx: &Context) -> Vec<Hypothesis> {
         window
             .iter()
             .filter_map(|s| s.psi.get(name))
-            .map(|p| if full { p.1 } else { p.0 })
-            .fold(0.0, f64::max)
+            .filter_map(|p| if full { p.1 } else { p.0 })
+            .reduce(f64::max)
     };
     let run = run_len(rt.iter().map(|x| x.cpu.is_some_and(|c| c >= 95.0)));
     if run >= 3 {
@@ -378,51 +397,55 @@ pub fn rank(ctx: &Context) -> Vec<Hypothesis> {
             A_CPU,
         );
     }
-    if let Some(l) = window
+    if let Some((load, ncpu)) = window
         .last()
-        .filter(|s| s.ncpu > 0 && s.load1 / s.ncpu as f64 >= 1.5)
+        .and_then(|s| Some((s.load1?, s.ncpu)))
+        .filter(|(load, ncpu)| *ncpu > 0 && *load / *ncpu as f64 >= 1.5)
     {
         r.add(
             "Saturasi CPU",
             2,
             false,
-            format!("Beban {:.1} pada {} CPU logis.", l.load1, l.ncpu),
+            format!("Beban {load:.1} pada {ncpu} CPU logis."),
             A_CPU,
         );
     }
-    if psi_max("cpu", false) >= 50.0 {
+    if let Some(cpu_psi) = psi_max("cpu", false).filter(|p| *p >= 50.0) {
         r.add(
             "Saturasi CPU",
             2,
             false,
-            format!("PSI CPU some avg10 hingga {:.0}%.", psi_max("cpu", false)),
+            format!("PSI CPU some avg10 hingga {cpu_psi:.0}%."),
             A_CPU,
         );
     }
-    if let Some(l) = window
+    if let Some(ram) = window
         .last()
-        .filter(|s| s.mem_total > 0 && s.mem_avail * 100 / s.mem_total < 8)
+        .and_then(|s| used_percent(s.memory))
+        .filter(|p| *p > 92.0)
     {
         r.add(
             "Kehabisan/tekanan memori",
             3,
             false,
             format!(
-                "RAM tersedia hanya {}% pada sampel terakhir.",
-                l.mem_avail * 100 / l.mem_total
+                "RAM tersedia hanya {:.1}% pada sampel terakhir.",
+                100.0 - ram
             ),
             A_MEM,
         );
     }
-    if psi_max("memory", true) >= 5.0 || psi_max("memory", false) >= 20.0 {
+    let mem_some = psi_max("memory", false);
+    let mem_full = psi_max("memory", true);
+    if mem_full.is_some_and(|p| p >= 5.0) || mem_some.is_some_and(|p| p >= 20.0) {
         r.add(
             "Kehabisan/tekanan memori",
             3,
             false,
             format!(
-                "PSI memori: some {:.0}%, full {:.0}% (avg10 maks).",
-                psi_max("memory", false),
-                psi_max("memory", true)
+                "PSI memori: some {}, full {} (avg10 maks).",
+                percent(mem_some),
+                percent(mem_full)
             ),
             A_MEM,
         );
@@ -453,18 +476,16 @@ pub fn rank(ctx: &Context) -> Vec<Hypothesis> {
             A_SWAP,
         );
     }
-    if let Some(l) = window.last().filter(|s| {
-        s.swap_total > 0
-            && (s.swap_total - s.swap_free.min(s.swap_total)) * 100 / s.swap_total >= 80
-    }) {
+    if let Some(swap) = window
+        .last()
+        .and_then(|s| used_percent(s.swap))
+        .filter(|p| *p >= 80.0)
+    {
         r.add(
             "Swapping berlebihan",
             2,
             false,
-            format!(
-                "Swap terpakai {}%.",
-                (l.swap_total - l.swap_free) * 100 / l.swap_total
-            ),
+            format!("Swap terpakai {swap:.0}%."),
             A_SWAP,
         );
     }
@@ -478,12 +499,12 @@ pub fn rank(ctx: &Context) -> Vec<Hypothesis> {
             A_IO,
         );
     }
-    if psi_max("io", true) >= 10.0 {
+    if let Some(io_psi) = psi_max("io", true).filter(|p| *p >= 10.0) {
         r.add(
             "Hambatan I/O disk",
             3,
             false,
-            format!("PSI I/O full avg10 hingga {:.0}%.", psi_max("io", true)),
+            format!("PSI I/O full avg10 hingga {io_psi:.0}%."),
             A_IO,
         );
     }
@@ -628,6 +649,10 @@ pub struct Header {
     pub missing: Vec<String>,
 }
 
+fn percent(value: Option<f64>) -> String {
+    value.map_or("n/a".into(), |p| format!("{p:.0}%"))
+}
+
 pub fn render(head: &Header, ctx: &Context) -> Vec<String> {
     let mut out = vec![format!("=== {} ===", head.title)];
     out.push(match head.incident_ts {
@@ -639,28 +664,23 @@ pub fn render(head: &Header, ctx: &Context) -> Vec<String> {
     match ctx.samples.last() {
         Some(s) => {
             let last = series(&ctx.samples[ctx.samples.len().saturating_sub(2)..]).pop();
-            let pct = |a: u64, b: u64| {
-                (a * 100)
-                    .checked_div(b)
-                    .map_or("n/a".into(), |p| format!("{p}%"))
-            };
             out.push(format!(
-                "  waktu {} | CPU {} | beban {:.2} | RAM terpakai {} | swap terpakai {} | disk sibuk {} | suhu maks {}",
+                "  waktu {} | CPU {} | beban {} | RAM terpakai {} | swap terpakai {} | disk sibuk {} | suhu maks {}",
                 iso(s.ts),
                 last.and_then(|r| r.cpu).map_or("n/a".into(), |c| format!("{c:.0}%")),
-                s.load1,
-                pct(s.mem_total.saturating_sub(s.mem_avail), s.mem_total),
-                pct(s.swap_total.saturating_sub(s.swap_free), s.swap_total),
+                s.load1.map_or("n/a".into(), |p| format!("{p:.2}")),
+                percent(used_percent(s.memory)),
+                percent(used_percent(s.swap)),
                 last.and_then(|r| r.disk_busy).map_or("n/a".into(), |b| format!("{b:.0}%")),
                 s.temp_mc.map_or("n/a".into(), |t| format!("{:.1} °C", t as f64 / 1000.0)),
             ));
             out.push(format!(
-                "  PSI avg10: cpu {:.0}% | mem some {:.0}%/full {:.0}% | io some {:.0}%/full {:.0}% | GPU: runtime {} (utilisasi/VRAM/suhu GPU tidak tersedia pada driver ini)",
-                s.psi.get("cpu").map_or(0.0, |p| p.0),
-                s.psi.get("memory").map_or(0.0, |p| p.0),
-                s.psi.get("memory").map_or(0.0, |p| p.1),
-                s.psi.get("io").map_or(0.0, |p| p.0),
-                s.psi.get("io").map_or(0.0, |p| p.1),
+                "  PSI avg10: cpu {} | mem some {}/full {} | io some {}/full {} | GPU: runtime {} (utilisasi/VRAM/suhu GPU tidak tersedia pada driver ini)",
+                percent(s.psi.get("cpu").and_then(|p| p.0)),
+                percent(s.psi.get("memory").and_then(|p| p.0)),
+                percent(s.psi.get("memory").and_then(|p| p.1)),
+                percent(s.psi.get("io").and_then(|p| p.0)),
+                percent(s.psi.get("io").and_then(|p| p.1)),
                 s.gpu_runtime.as_deref().unwrap_or("tidak tersedia"),
             ));
             if let Some(b) = &s.battery {
@@ -967,6 +987,7 @@ pub fn report(state: &Path, previous: bool) -> Vec<String> {
         );
     }
     head.missing.push("Utilisasi, VRAM, dan suhu GPU tidak tersedia pada driver nouveau; overheating GPU tidak dapat dinilai.".into());
+    head.missing.push("Statistik I/O dan pesan kernel tidak mengukur kesehatan SMART/NVMe; status kesehatan SSD tidak diketahui.".into());
     let mut events = journal_events(index, &mut head);
     events.extend(hyprland_reports(first, last));
     events.sort_by_key(|e| e.ts);
@@ -1083,7 +1104,6 @@ pub fn performance(state: &Path) -> Vec<String> {
         samples.len()
     )];
     let rt = series(samples);
-    let pick = |f: &dyn Fn(&Sample) -> f64| samples.iter().map(f).collect::<Vec<_>>();
     out.push(row(
         "CPU %",
         &rt.iter().filter_map(|r| r.cpu).collect::<Vec<_>>(),
@@ -1092,13 +1112,10 @@ pub fn performance(state: &Path) -> Vec<String> {
     ));
     out.push(row(
         "RAM %",
-        &pick(&|s| {
-            if s.mem_total > 0 {
-                100.0 * (s.mem_total - s.mem_avail.min(s.mem_total)) as f64 / s.mem_total as f64
-            } else {
-                0.0
-            }
-        }),
+        &samples
+            .iter()
+            .filter_map(|s| used_percent(s.memory))
+            .collect::<Vec<_>>(),
         Some(100.0),
         "%",
     ));
@@ -1138,7 +1155,7 @@ pub fn performance(state: &Path) -> Vec<String> {
             label,
             &samples
                 .iter()
-                .filter_map(|s| s.psi.get(name).map(|p| if full { p.1 } else { p.0 }))
+                .filter_map(|s| s.psi.get(name).and_then(|p| if full { p.1 } else { p.0 }))
                 .collect::<Vec<_>>(),
             Some(100.0),
             "%",
@@ -1218,6 +1235,36 @@ mod tests {
         (0..8)
             .filter_map(|i| parse_sample(&f(1000 + i * 60)))
             .collect()
+    }
+
+    #[test]
+    fn partial_telemetry_retains_valid_psi_without_claiming_zero_or_low_ram() {
+        let sample = parse_sample(
+            r#"{
+            "timestamp_epoch": 1000, "boot_id": "boot",
+            "memory": ["MemTotal: 1000 kB", "SwapTotal: 100 kB", "SwapFree: 101 kB"],
+            "pressure": {"memory": "some avg10=30.00"}
+        }"#,
+        )
+        .unwrap();
+        let ctx = Context {
+            samples: vec![sample],
+            events: vec![],
+            orderly_shutdown: None,
+        };
+        let head = Header {
+            title: "fixture".into(),
+            incident_ts: None,
+            sources: vec![],
+            missing: vec![],
+        };
+        let report = render(&head, &ctx).join("\n");
+        assert!(report.contains("RAM terpakai n/a | swap terpakai n/a"));
+        assert!(report.contains("mem some 30%/full n/a"));
+        assert!(report.contains("PSI memori: some 30%, full n/a"));
+        assert!(!report.contains("RAM tersedia hanya"));
+        let complete = parse_sample(&line(1060, "boot", 10, 0, 500, 0, 50_000)).unwrap();
+        assert!(rates(&ctx.samples[0], &complete).unwrap().cpu.is_none());
     }
 
     #[test]
