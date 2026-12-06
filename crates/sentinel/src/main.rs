@@ -32,6 +32,13 @@ enum Action {
         #[arg(long)]
         watch: bool,
     },
+    PrivacyStop {
+        pid: u32,
+        #[arg(long)]
+        exe: std::path::PathBuf,
+        #[arg(long)]
+        confirm: bool,
+    },
     Sample,
     Logs,
     Monitor {
@@ -131,6 +138,17 @@ fn main() -> Result<()> {
                 privacy::alert(&state, &mut previous)?;
                 std::thread::sleep(std::time::Duration::from_secs(15));
             }
+        }
+        Action::PrivacyStop {
+            pid,
+            exe,
+            confirm: true,
+        } => {
+            privacy::stop(&host::state()?, pid, &exe)?;
+            vec!["SIGTERM sent to the revalidated process. No forced kill was sent.".into()]
+        }
+        Action::PrivacyStop { .. } => {
+            anyhow::bail!("explicit --confirm is required to send SIGTERM")
         }
         Action::Sample => {
             host::record(&host::state()?, "telemetry.jsonl", health::snapshot())?;

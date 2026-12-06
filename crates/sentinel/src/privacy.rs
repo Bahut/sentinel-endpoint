@@ -6,6 +6,10 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::Read,
+    os::{
+        fd::{AsRawFd, FromRawFd, OwnedFd},
+        unix::fs::MetadataExt,
+    },
     path::{Path, PathBuf},
 };
 
@@ -262,6 +266,77 @@ pub fn alert(state: &Path, previous: &mut BTreeSet<Observation>) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+pub fn stop(state: &Path, pid: u32, expected: &Path) -> Result<()> {
+    let protected = [
+        "systemd",
+        "Hyprland",
+        "hyprland",
+        "pipewire",
+        "pipewire-pulse",
+        "wireplumber",
+        "xdg-desktop-portal",
+        "xdg-desktop-portal-hyprland",
+        "dbus-daemon",
+        "dbus-broker",
+    ];
+    if !(2..=i32::MAX as u32).contains(&pid)
+        || pid == std::process::id()
+        || host::uid() == 0
+        || !expected.is_absolute()
+        || expected
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_none_or(|name| protected.contains(&name))
+    {
+        bail!("protected or invalid process target");
+    }
+
+    // Open the pidfd before the final inspection; it cannot signal a recycled PID.
+    let descriptor = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    if descriptor < 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let process = unsafe { OwnedFd::from_raw_fd(descriptor as i32) };
+    if fs::metadata(format!("/proc/{pid}"))?.uid() != host::uid()
+        || executable(pid).as_deref() != Some(expected)
+    {
+        bail!("process ownership or executable no longer matches");
+    }
+    if !devices()
+        .iter()
+        .any(|access| access.pid == Some(pid) && access.executable.as_deref() == Some(expected))
+    {
+        bail!("no current direct camera or capture-device access for this process");
+    }
+    host::record(
+        state,
+        "events.jsonl",
+        serde_json::json!({
+            "timestamp_epoch": host::now(), "category": "privacy_sigterm_requested",
+            "pid": pid, "executable": expected,
+        }),
+    )?;
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            process.as_raw_fd(),
+            libc::SIGTERM,
+            std::ptr::null::<libc::siginfo_t>(),
+            0,
+        )
+    };
+    if result < 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    host::record(
+        state,
+        "events.jsonl",
+        serde_json::json!({
+            "timestamp_epoch": host::now(), "category": "privacy_sigterm_sent", "pid": pid,
+        }),
+    )
 }
 
 #[cfg(test)]
