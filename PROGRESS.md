@@ -2,6 +2,28 @@
 
 Direktori proyek: `~/sentinel`. Rustup stable tersedia di `~/.cargo/bin`.
 
+## Rilis v0.4.0 — Advanced System Diagnostics and Reliability
+
+**Terpasang dan terverifikasi, 7 Desember 2026.** Biner kolektor pengguna dan sampler sistem diganti atomik dengan build terverifikasi; keduanya melaporkan `0.4.0` dan cocok dengan SHA-256 biner yang diuji. Unit, drop-in konfigurasi pengguna, dan isi log keamanan yang sudah ada diverifikasi tetap utuh. MAC policy aktif; firewalld, clamd, clamonacc, dan FreshClam aktif.
+
+### Gerbang final sebelum deployment
+
+| Fase | Durasi | Scan kolektor | CPU kolektor (% satu inti) | RSS akhir | CPU clamd / clamonacc |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Idle | 120,34 s | 0 | 0,632% | 5.888 KiB | 0,003% / 0,001% |
+| 12 file bersih × 1 MiB | 98,04 s | 12 | 0,714% | 5.888 KiB | 4,195% / 0,549% |
+| Soak, beban 1 MiB setiap 5 menit | 3.610,07 s | 12 | 0,675% | 4.812 KiB | 0,191% / 0,015% |
+
+- Seluruh 120 interval soak memakai PID yang sama, 7 FD pada awal dan akhir, RSS 4.404–5.900 KiB, tanpa restart atau laporan celah cakupan. State pengujian naik dari 13.918 B ke 190.511 B. Pengukuran tambahan I/O kolektor selama 3.300 s: 123.437.056 B baca blok, 0 B tulis blok yang dibebankan ke proses; tulis logis tercatat. I/O blok clamd/clamonacc tidak tersedia dari penghitung cgroup. Sampel mentah: `/tmp/opencode/sentinel-04-qvhvzlvb/`.
+
+### Verifikasi instalasi
+
+- Layanan pengguna aktif dengan 0 restart tak terencana. Timer sistem berjalan sesuai jadwal dan menghasilkan dua sampel baru selama verifikasi; kolektor menulis tiga sampel baru ke telemetri persisten. `sentinel report --previous` membaca 40 sampel boot sebelumnya: 24 kolektor sesi dan 16 sampler sistem.
+- Fixture EICAR di `Downloads` terdeteksi sebagai `Eicar-Test-Signature`, hilang dari lokasi asal, dan terverifikasi di karantina (`q-OvSSUG`). Catatan deteksi dan salinan karantina dipertahankan.
+- Kolektor terpasang: 0,604% CPU satu inti, RSS 5.820 KiB, perubahan I/O blok 0 B baca dan 1.990.656 B tulis, dengan 515.335 B telemetri lokal saat verifikasi. Eksekusi sampler terukur memakai 188,5 ms CPU dan puncak memori 6.557.696 B.
+- Cadangan rollback dengan SHA-256 terverifikasi: `~/.local/lib/sentinel/rollback-before-0.4.0.*/` (biner v0.3.0, unit dan drop-in) serta `/var/lib/sentinel-rollback-before-0.4.0.*/` (sampler lama dan kedua unit sistem). Rollback saat verifikasi kritis gagal diuji dengan fixture; rollback produksi tidak terpicu.
+- Tidak ada reboot atau penggantian driver. SMART/NVMe, suhu/utilisasi/VRAM GPU, USB fisik, screen sharing Wayland, dan notifikasi sensor fisik belum terverifikasi.
+
 ## Checkpoint 0.4 (dihentikan atas permintaan pengguna untuk shutdown perangkat)
 
 **Status:** v0.4.0 BELUM di-deploy dan BELUM di-tag. Terpasang di host: layanan pengguna v0.3.0 (`sentinel.service`, aktif, enabled), timer sistem `sentinel-system.timer` (aktif, enabled; biner `/usr/local/libexec/sentinel` = build 0.4-dev), ClamAV/clamd/clamonacc/FreshClam. layanan antivirus dan firewall host tetap aktif.
@@ -25,7 +47,7 @@ Direktori proyek: `~/sentinel`. Rustup stable tersedia di `~/.cargo/bin`.
 4. Jalankan fmt/Clippy/tes, ulang soak, minta persetujuan, deploy dengan cadangan `~/.local/lib/sentinel/rollback-0.3.0/` (sudah ada; rollback-0.2.0 juga), lalu tag `v0.4.0`.
 5. Biner sistem di `/usr/local/libexec/sentinel` perlu diperbarui lewat sudo bila kode berubah; rollback timer: `sudo systemctl disable --now sentinel-system.timer` lalu hapus unit dan biner.
 
-## 0.4 — Advanced System Diagnostics and Reliability (dalam pengerjaan)
+## 0.4 — Catatan pengembangan sebelum rilis
 
 - **Verifikasi setelah boot:** boot `<boot-id>`; timer sistem aktif pada +6,391 s, layanan pengguna v0.3.0 pada +43,609 s, dan `graphical-session.target` pada +45,986 s. Sampel pertama tercatat pada +186,131 s; ID boot pada JSON cocok dengan jurnal. Timer dimulai sebelum sesi grafis; sampel pertama pada boot ini muncul sesudahnya. Laporan membaca kedua sumber pada boot ini dan boot sebelumnya. Layanan antivirus dan firewall host tetap aktif.
 - Regresi fixture diagnostik: sampel parsial tetap dipakai; RAM/swap/PSI yang hilang atau tidak valid tidak diklaim sebagai nol dan tidak menghasilkan delta CPU palsu. SMART langsung ditolak tanpa hak akses perangkat; laporan menandai kesehatan SSD belum diketahui.
