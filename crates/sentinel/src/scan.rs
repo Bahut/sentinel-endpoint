@@ -16,6 +16,34 @@ use std::{
 const MAX_FILE: u64 = 64 * 1024 * 1024;
 const MAX_FILES: usize = 20_000;
 const MAX_VAULT: u64 = 512 * 1024 * 1024;
+const CLAMD_CONFIG: &str = "/etc/clamd.d/scan.conf";
+
+fn local_clamd_only() -> Result<()> {
+    let path = Path::new(CLAMD_CONFIG);
+    let file = open_regular(path, 128 * 1024)?;
+    let md = file.metadata()?;
+    if md.uid() != 0 || md.mode() & 0o022 != 0 {
+        bail!("clamd configuration must be owned by root and not group/world writable");
+    }
+    let mut config = String::new();
+    file.take(128 * 1024 + 1).read_to_string(&mut config)?;
+    let mut local = false;
+    for line in config.lines() {
+        let Some((key, value)) = line.trim().split_once(char::is_whitespace) else {
+            continue;
+        };
+        if key == "TCPSocket" {
+            bail!("SENTINEL requires a Unix-only clamd configuration");
+        }
+        if key == "LocalSocket" {
+            local = Path::new(value.trim()).is_absolute();
+        }
+    }
+    if !local {
+        bail!("clamd LocalSocket is not configured");
+    }
+    Ok(())
+}
 
 #[repr(C)]
 struct OpenHow {
@@ -79,6 +107,31 @@ impl Engine {
             Self::Clamav => "/usr/bin/clamscan",
             Self::Clamd => "/usr/bin/clamdscan",
         }
+    }
+
+    pub fn probe(self) -> Result<String> {
+        let version = match self {
+            Self::Clamav => host::text(self.program(), &["--version"], 4)?,
+            Self::Clamd => {
+                local_clamd_only()?;
+                let config = "--config-file=/etc/clamd.d/scan.conf";
+                let pong = host::text(self.program(), &[config, "--ping=1"], 4)?;
+                if pong.trim() != "PONG" {
+                    bail!("clamd did not acknowledge the probe");
+                }
+                host::text(self.program(), &[config, "--version"], 4)?
+            }
+        };
+        if version
+            .trim()
+            .split('/')
+            .nth(1)
+            .and_then(|number| number.parse::<u32>().ok())
+            .is_none()
+        {
+            bail!("ClamAV did not report a loaded signature database");
+        }
+        Ok(host::safe(version.trim()))
     }
 }
 
@@ -310,6 +363,32 @@ fn verified(path: &Path, evidence: &Evidence) -> Result<bool> {
     verified_file(&mut open_regular(path, MAX_FILE)?, evidence)
 }
 
+fn allowlisted(state: &Path, digest: &str) -> Result<bool> {
+    let path = state.join("allow-sha256.txt");
+    if !path.try_exists()? {
+        return Ok(false);
+    }
+    let mut text = String::new();
+    host::private_file(&path)?
+        .take(65_537)
+        .read_to_string(&mut text)?;
+    if text.len() > 65_536 {
+        bail!("allow-sha256.txt exceeds 64 KiB");
+    }
+    let mut matched = false;
+    for line in text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+    {
+        if line.len() != 64 || !line.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            bail!("allow-sha256.txt must contain complete SHA-256 digests");
+        }
+        matched |= line.eq_ignore_ascii_case(digest);
+    }
+    Ok(matched)
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Verdict {
     Clean,
@@ -365,13 +444,17 @@ fn scan_one(
             "--",
             staged_path,
         ],
-        Engine::Clamd => vec![
-            "--fdpass",
-            "--config-file=/etc/clamd.d/scan.conf",
-            "--no-summary",
-            "--",
-            staged_path,
-        ],
+        Engine::Clamd => {
+            local_clamd_only()?;
+            // SELinux can reject SCM_RIGHTS from the desktop domain; stream to the local socket.
+            vec![
+                "--stream",
+                "--config-file=/etc/clamd.d/scan.conf",
+                "--no-summary",
+                "--",
+                staged_path,
+            ]
+        }
     };
     let output = host::command(engine.program(), &options, 45)?;
     let verdict = verdict(
@@ -389,27 +472,32 @@ fn scan_one(
             scanner: engine.program().into(),
             original: Some(Original::new(path, &before)),
         };
-        let id = if signature.starts_with("Heuristics.") || signature.starts_with("PUA.") {
-            None
-        } else {
-            Some(save(state, stage, &evidence)?)
-        };
+        let allowed = allowlisted(state, &evidence.sha256)?;
+        let entry =
+            if allowed || signature.starts_with("Heuristics.") || signature.starts_with("PUA.") {
+                None
+            } else {
+                Some(save(state, stage, &evidence)?)
+            };
+        let id = entry.as_ref().map(|(id, _)| id);
         let mut isolated = false;
         let mut error = None;
-        if let Some(id) = &id {
+        if let Some(id) = id {
             match isolation.capture(state, path, id, &evidence) {
                 Ok(done) => isolated = done,
                 Err(problem) => error = Some(format!("{problem:#}")),
             }
         }
-        host::record(
-            state,
-            "events.jsonl",
-            serde_json::json!({
-                "category": "antivirus_signature", "evidence": evidence, "quarantine_copy": id,
-                "isolated": isolated, "isolation_error": error
-            }),
-        )?;
+        if entry.as_ref().is_none_or(|(_, fresh)| *fresh) || isolated {
+            host::record(
+                state,
+                "events.jsonl",
+                serde_json::json!({
+                    "category": "antivirus_signature", "evidence": evidence, "quarantine_copy": id,
+                    "isolated": isolated, "isolation_error": error, "allowlisted": allowed
+                }),
+            )?;
+        }
         let disposition = id
             .map(|id| {
                 if isolated {
@@ -420,7 +508,14 @@ fn scan_one(
                     format!("protected copy {id}; original remains")
                 }
             })
-            .unwrap_or_else(|| "heuristic/PUA; file unchanged".into());
+            .unwrap_or_else(|| {
+                if allowed {
+                    "allowlisted SHA-256; file unchanged"
+                } else {
+                    "heuristic/PUA; file unchanged"
+                }
+                .into()
+            });
         return Ok(format!(
             "DETECTED | {display} | {signature} | {disposition}"
         ));
@@ -454,7 +549,7 @@ fn scan_one(
 }
 
 pub fn scan(state: &Path, root: &Path, engine: Engine, rules: Option<&Path>) -> Result<bool> {
-    scan_event(state, root, engine, rules, &Isolation::default())
+    scan_impl(state, root, engine, rules, None)
 }
 
 pub fn scan_event(
@@ -463,6 +558,16 @@ pub fn scan_event(
     engine: Engine,
     rules: Option<&Path>,
     isolation: &Isolation,
+) -> Result<bool> {
+    scan_impl(state, root, engine, rules, Some(isolation))
+}
+
+fn scan_impl(
+    state: &Path,
+    root: &Path,
+    engine: Engine,
+    rules: Option<&Path>,
+    event: Option<&Isolation>,
 ) -> Result<bool> {
     if !Path::new(engine.program()).is_file() {
         bail!("{} is unavailable; no files scanned", engine.program());
@@ -477,6 +582,15 @@ pub fn scan_event(
     }
     let gate = host::private_file(&state.join("scan.lock"))?;
     host::lock(&gate, true).context("another scan or quarantine operation is active")?;
+    if let Some(isolation) = event {
+        if !root_handle.metadata()?.is_file() {
+            bail!("watch event no longer refers to a regular file");
+        }
+        let result = scan_one(&state, &root_real, engine, rules, isolation)?;
+        let detected = !result.starts_with("NO MATCH");
+        println!("{result}");
+        return Ok(detected);
+    }
     let mut clean = 0;
     let mut hits = 0;
     let mut skipped = 0;
@@ -484,6 +598,8 @@ pub fn scan_event(
     let mut visited = 0;
     let directory = root_handle.metadata()?.is_dir();
     let mut truncated = false;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+    let copy_only = Isolation::default();
     let mut files = walkdir::WalkDir::new(&root_real)
         .follow_links(false)
         .follow_root_links(false)
@@ -492,7 +608,7 @@ pub fn scan_event(
         .into_iter();
     while let Some(entry) = files.next() {
         visited += 1;
-        if visited > MAX_FILES {
+        if visited > MAX_FILES || std::time::Instant::now() >= deadline {
             truncated = true;
             break;
         }
@@ -526,7 +642,7 @@ pub fn scan_event(
             skipped += 1;
             continue;
         }
-        match scan_one(&state, entry.path(), engine, rules, isolation) {
+        match scan_one(&state, entry.path(), engine, rules, &copy_only) {
             Ok(result) if result.starts_with("NO MATCH") => {
                 clean += 1;
                 if !directory {
@@ -549,7 +665,7 @@ pub fn scan_event(
         }
     }
     println!(
-        "Scan: no match {clean}; detections/observations {hits}; skipped {skipped}; errors {errors}; entry limit reached: {truncated}"
+        "Scan: no match {clean}; detections/observations {hits}; skipped {skipped}; errors {errors}; entry/time limit reached: {truncated}"
     );
     if errors > 0 || truncated || skipped > 0 || clean + hits == 0 {
         bail!("scan incomplete; review coverage");
@@ -563,7 +679,11 @@ fn vault(state: &Path) -> Result<PathBuf> {
     Ok(vault)
 }
 
-fn save(state: &Path, stage: tempfile::NamedTempFile, evidence: &Evidence) -> Result<String> {
+fn save(
+    state: &Path,
+    stage: tempfile::NamedTempFile,
+    evidence: &Evidence,
+) -> Result<(String, bool)> {
     let vault = vault(state)?;
     let (used, entries) = vault_usage(&vault)?;
     if let Some(source) = &evidence.original {
@@ -583,7 +703,7 @@ fn save(state: &Path, stage: tempfile::NamedTempFile, evidence: &Evidence) -> Re
                 && prior.sha256 == evidence.sha256
                 && verified(&entry.join("sample"), evidence).unwrap_or(false)
             {
-                return Ok(id.to_owned());
+                return Ok((id.to_owned(), false));
             }
         }
     }
@@ -609,7 +729,7 @@ fn save(state: &Path, stage: tempfile::NamedTempFile, evidence: &Evidence) -> Re
     File::open(&vault)?.sync_all()?;
     File::open(state)?.sync_all()?;
     let _ = entry.keep();
-    Ok(id)
+    Ok((id, true))
 }
 
 fn vault_usage(vault: &Path) -> Result<(u64, Vec<PathBuf>)> {
@@ -801,7 +921,8 @@ mod tests {
             scanner: "unit test".into(),
             original: None,
         };
-        let id = save(dir.path(), staged, &record).unwrap();
+        let (id, fresh) = save(dir.path(), staged, &record).unwrap();
+        assert!(fresh);
         let output = tempfile::tempdir().unwrap();
         let destination = output.path().join("restored");
         restore(dir.path(), &id, &destination).unwrap();
@@ -844,8 +965,9 @@ mod tests {
             stage.write_all(b"example").unwrap();
             save(&state, stage, &record).unwrap()
         };
-        let id = make_copy();
-        assert_eq!(make_copy(), id);
+        let (id, fresh) = make_copy();
+        assert!(fresh);
+        assert_eq!(make_copy(), (id.clone(), false));
         let entry = entry_path(&state, &id).unwrap();
         fs::write(entry.join("sample"), b"corrupt").unwrap();
         assert!(scope.capture(&state, &source, &id, &record).is_err());
@@ -862,5 +984,19 @@ mod tests {
         assert!(restore(&state, &id, &source).is_err());
         assert_eq!(fs::read(&source).unwrap(), b"innocent replacement");
         delete(&state, &id).unwrap();
+    }
+
+    #[test]
+    fn allowlist_requires_an_exact_complete_digest() {
+        use std::io::Write;
+        let temp = tempfile::tempdir().unwrap();
+        let digest = "ab".repeat(32);
+        assert!(!allowlisted(temp.path(), &digest).unwrap());
+        let mut list = host::private_file(&temp.path().join("allow-sha256.txt")).unwrap();
+        writeln!(list, "# test\n{}", digest.to_uppercase()).unwrap();
+        assert!(allowlisted(temp.path(), &digest).unwrap());
+        assert!(!allowlisted(temp.path(), &"ac".repeat(32)).unwrap());
+        writeln!(list, "bad").unwrap();
+        assert!(allowlisted(temp.path(), &digest).is_err());
     }
 }

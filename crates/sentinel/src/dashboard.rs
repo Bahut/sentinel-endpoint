@@ -28,10 +28,10 @@ const VIEWS: &[&str] = &[
 
 fn content(view: usize, state: &Path) -> Result<Vec<String>> {
     Ok(match VIEWS[view] {
-        "Overview" => super::status(),
+        "Overview" => crate::status::report(state),
         "Privacy" => privacy::report(state)?,
         "Scanner" => {
-            let mut lines = super::doctor();
+            let mut lines = crate::status::report(state);
             lines.push(String::new());
             lines.push("Manual scan: sentinel scan <path> [--daemon] [--yara-rules <file>]".into());
             lines.push("System traversal: sentinel scan --system --daemon".into());

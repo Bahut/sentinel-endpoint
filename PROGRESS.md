@@ -5,7 +5,10 @@ Working directory: `~/sentinel`. Rustup stable is in `~/.cargo/bin`.
 ## 0.2 — Active Endpoint Protection
 
 - Fedora 44 repoquery found ClamAV 1.4.7 and YARA 4.5.5. Prior sudo invocation needed authentication and the old repository metadata fetch timed out. Retried via terminal with only official Fedora HTTPS mirrors, following package-install approval; service activation requires separate approval.
-- Scoped isolation now keeps both a verified non-executable sample and the moved original inode. Unit tests cover hash failure, duplicate samples, no-overwrite, and replacement preservation. Pending real-engine and host activation checks.
+- The approved Fedora packages and vendor units are installed. FreshClam updated daily signatures from 28189 to 28203, tested the database and notified clamd. Local socket ACL grants the desktop user access without a group change.
+- SELinux blocked `SCM_RIGHTS` descriptor passing. Switched desktop scanner and vendor fanotify service to local socket streaming; EICAR passed on the host with MAC enforcement active. Fanotify logged EICAR in Downloads in observation mode.
+- Scoped isolation now keeps both a verified non-executable sample and the moved original inode. Unit and host clamd tests cover hash failure, duplicate samples, actual isolation, no-overwrite restoration, replacement preservation and confirmed deletion.
+- Inotify now reports scanner failures and coverage gaps, checks mountinfo, queues a bounded initial removable inventory and respects path/SHA-256 exclusions. Mount inventory and exclusions have fixture tests; physical USB remains untested.
 
 ## Completed
 

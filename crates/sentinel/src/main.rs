@@ -6,6 +6,7 @@ mod network;
 mod privacy;
 mod scan;
 mod service;
+mod status;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -50,6 +51,9 @@ enum Action {
         /// Isolate confirmed hits directly inside this explicitly selected directory.
         #[arg(long)]
         isolate_dir: Vec<std::path::PathBuf>,
+        /// Ignore this absolute path or directory subtree.
+        #[arg(long)]
+        exclude: Vec<std::path::PathBuf>,
         #[arg(long)]
         daemon: bool,
         #[arg(long)]
@@ -117,7 +121,7 @@ enum Network {
 
 fn main() -> Result<()> {
     let lines = match Cli::parse().command {
-        Action::Status => status(),
+        Action::Status => status::report(&host::state()?),
         Action::Doctor => doctor(),
         Action::Dashboard => return dashboard::run(host::state()?),
         Action::Health => health::report(),
@@ -165,10 +169,12 @@ fn main() -> Result<()> {
         Action::Monitor {
             mut watch,
             isolate_dir,
+            exclude,
             daemon,
             yara_rules,
         } => {
             if watch.is_empty()
+                && isolate_dir.is_empty()
                 && let Some(home) = std::env::var_os("HOME")
             {
                 watch.push(std::path::PathBuf::from(home).join("Downloads"));
@@ -185,7 +191,18 @@ fn main() -> Result<()> {
             let state = host::state()?;
             let isolation = scan::Isolation::new(&state, &isolate_dir)?;
             watch.extend(isolation.roots());
-            return service::run(&state, &watch, engine, yara_rules.as_deref(), &isolation);
+            let exclude = exclude
+                .iter()
+                .map(std::path::absolute)
+                .collect::<std::io::Result<Vec<_>>>()?;
+            return service::run(
+                &state,
+                &watch,
+                engine,
+                yara_rules.as_deref(),
+                &isolation,
+                &exclude,
+            );
         }
         Action::Integrity { action } => {
             let state = host::state()?;
@@ -252,16 +269,6 @@ fn main() -> Result<()> {
     };
     println!("{}", lines.join("\n"));
     Ok(())
-}
-
-fn status() -> Vec<String> {
-    let mut lines = vec![
-        format!("SENTINEL {}", env!("CARGO_PKG_VERSION")),
-        "Local-first endpoint monitor. Presence of an engine does not prove scanning is active."
-            .into(),
-    ];
-    lines.extend(doctor());
-    lines
 }
 
 fn doctor() -> Vec<String> {
