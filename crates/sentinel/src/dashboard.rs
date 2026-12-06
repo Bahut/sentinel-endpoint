@@ -9,7 +9,7 @@ use ratatui::{
 use std::{
     path::{Path, PathBuf},
     sync::mpsc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const VIEWS: &[&str] = &[
@@ -66,6 +66,7 @@ fn content(view: usize, state: &Path) -> Result<Vec<String>> {
             let mut lines = vec![
                 format!("State directory: {}", host::safe(&state.to_string_lossy())),
                 "trusted-apps.txt: one exact executable path per line, mode 0600.".into(),
+                "allow-sha256.txt: one complete approved digest per line, mode 0600.".into(),
             ];
             lines.extend(allow.iter().map(|path| host::safe(&path.to_string_lossy())));
             lines
@@ -101,15 +102,24 @@ fn draw(
 ) -> Result<()> {
     let mut view = 0;
     let mut scroll = 0;
+    let mut horizontal = 0_u16;
     let mut waiting = false;
     let mut refresh = true;
     let mut lines = Vec::new();
+    let mut refreshed = Instant::now();
     loop {
         if let Ok((completed, data)) = result.try_recv() {
             waiting = false;
             if completed == view {
                 lines = data;
+                refreshed = Instant::now();
             }
+        }
+        if matches!(VIEWS[view], "Overview" | "Scanner" | "Privacy")
+            && refreshed.elapsed() >= Duration::from_secs(15)
+            && !waiting
+        {
+            refresh = true;
         }
         if refresh && !waiting {
             request.send(view)?;
@@ -136,11 +146,11 @@ fn draw(
             frame.render_widget(
                 Paragraph::new(visible)
                     .block(Block::bordered())
-                    .scroll((scroll, 0)),
+                    .scroll((scroll, horizontal)),
                 body,
             );
             frame.render_widget(
-                Paragraph::new("←/→ view  ↑/↓ scroll  r refresh  q quit"),
+                Paragraph::new("←/→ view  ↑/↓ scroll  h/l pan  r refresh  q quit"),
                 footer,
             );
         })?;
@@ -165,9 +175,17 @@ fn draw(
                     % VIEWS.len();
                 lines.clear();
                 scroll = 0;
+                horizontal = 0;
                 refresh = true;
             }
             KeyCode::Char('r') => refresh = true,
+            KeyCode::Char('h') => horizontal = horizontal.saturating_sub(12),
+            KeyCode::Char('l') => {
+                let width = lines.iter().map(String::len).max().unwrap_or(0);
+                horizontal = horizontal
+                    .saturating_add(12)
+                    .min(u16::try_from(width.saturating_sub(1)).unwrap_or(u16::MAX));
+            }
             KeyCode::Up => scroll = scroll.saturating_sub(1),
             KeyCode::Down => {
                 scroll = scroll
