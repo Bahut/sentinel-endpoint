@@ -27,10 +27,10 @@ const nav = [
   { id: "settings", text: "Pengaturan", info: "Preferensi GUI, cakupan, dan kesehatan layanan.", icon: Settings, group: "Catatan" },
 ] as const;
 const groups = ["Proteksi", "Sistem", "Catatan"] as const;
-const interval: Partial<Record<Page, number>> = { overview: 30000, antivirus: 30000, privacy: 30000, network: 30000, performance: 45000 };
+const interval: Partial<Record<Page, number>> = { overview: 60000, antivirus: 60000, privacy: 60000, network: 60000, performance: 60000 };
 const reactsTo: Partial<Record<Page, string[]>> = {
-  overview: ["collector-status.json", "telemetry.jsonl", "events.jsonl"],
-  antivirus: ["collector-status.json", "events.jsonl"],
+  overview: ["telemetry.jsonl", "events.jsonl"],
+  antivirus: ["events.jsonl"],
   privacy: ["trusted-apps.txt", "events.jsonl"],
   diagnostics: ["events.jsonl"],
   quarantine: ["events.jsonl"],
@@ -48,7 +48,7 @@ function useView(page: Page, revision: number, auto: boolean) {
     let pending: number | undefined;
     let unlisten: (() => void) | undefined;
     async function load(force = false) {
-      if (disposed || running || (!force && (document.hidden || !document.hasFocus() || Date.now() - last < 7000))) return;
+      if (disposed || running || (!force && (document.hidden || !document.hasFocus() || Date.now() - last < 15000))) return;
       running = true;
       try {
         const response = await readView(page);

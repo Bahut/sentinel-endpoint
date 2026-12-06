@@ -117,6 +117,6 @@ npm run tauri -- build --no-bundle -- --locked
 ./src-tauri/target/release/sentinel-desktop
 ```
 
-Untuk instalasi pengguna yang disetujui, pasang biner di `~/.local/bin`, `deploy/sentinel-desktop.desktop` di `~/.local/share/applications`, dan `desktop/src-tauri/icons/icon.png` sebagai `~/.local/share/icons/hicolor/128x128/apps/sentinel-desktop.png`. Build GUI dan instalasi ini tidak memperbarui biner atau unit CLI. Hapus ketiga berkas GUI tersebut untuk rollback GUI pengguna.
+Untuk memasang GUI pengguna dari root repo: `python3 deploy/sentinel-desktop.py install`. Peluncur bernama **SENTINEL**, dengan alternatif `sentinel-desktop` dari terminal. Untuk menghapusnya: `python3 deploy/sentinel-desktop.py uninstall`. Installer menolak penimpaan; uninstaller memeriksa hash dan lokasi agar hanya artefak instalasi GUI yang dihapus. Keduanya tidak mengubah konfigurasi, log, vault, biner CLI, atau unit proteksi.
 
 Halaman Performa membaca sampel tersimpan boot berjalan; penggunaan CPU/disk memerlukan dua sampel valid. Log GUI mencakup hingga 500 entri terbaca terakhir dari segmen aktif dan satu arsip terbaru, sementara arsip keamanan asli tetap utuh. Tindakan mutasi memakai dialog native; firewalld tetap melalui otorisasi host.
