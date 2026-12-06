@@ -70,7 +70,9 @@ fn graph(bytes: &[u8], resolve: impl Fn(u32) -> Option<PathBuf>) -> Result<BTree
         let source_pid =
             client(source, &objects).and_then(|props| number(&props["pipewire.sec.pid"]));
         let portal_executable = source_pid.and_then(&resolve);
-        let screen = name.starts_with("xdph-streaming-")
+        let screen = [name, source["media.name"].as_str().unwrap_or_default()]
+            .iter()
+            .any(|name| name.starts_with("xdph-streaming-"))
             && portal_executable
                 .as_deref()
                 .and_then(Path::file_name)
@@ -398,7 +400,7 @@ mod tests {
             {"id":0,"type":"PipeWire:Interface:Core"},
             {"id":1,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Audio/Source","node.name":"sink.monitor","device.api":"alsa"}}},
             {"id":2,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Stream/Input/Audio"}}},
-            {"id":3,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Video/Source","node.name":"xdph-streaming-spoof","client.id":7}}},
+            {"id":3,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Video/Source","node.name":"portal","media.name":"xdph-streaming-spoof","client.id":7}}},
             {"id":4,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Stream/Input/Video"}}},
             {"id":5,"type":"PipeWire:Interface:Link","info":{"state":"active","output-node-id":1,"input-node-id":2}},
             {"id":6,"type":"PipeWire:Interface:Link","info":{"state":"active","output-node-id":3,"input-node-id":4}},
