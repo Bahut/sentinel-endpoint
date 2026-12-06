@@ -1,8 +1,8 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use sentinel::{
-    config, dashboard, diagnosis, health, host, incidents, integrity, network, privacy, scan, service,
-    status,
+    config, dashboard, diagnosis, health, host, incidents, integrity, network, privacy, scan,
+    service, status,
 };
 
 #[derive(Parser)]
@@ -216,15 +216,34 @@ fn main() -> Result<()> {
                     };
                     config::set_watch(&state, &path, !remove)?
                 }
-                Some(ConfigAction::Exclude { remove, path }) => config::set_exclude(&state, &path, !remove)?,
+                Some(ConfigAction::Exclude { remove, path }) => {
+                    config::set_exclude(&state, &path, !remove)?
+                }
                 Some(ConfigAction::Quick { interval }) => config::set_quick(
                     &state,
-                    if interval == "off" { None } else { Some(interval.parse()?) },
+                    if interval == "off" {
+                        None
+                    } else {
+                        Some(interval.parse()?)
+                    },
                 )?,
             };
-            let mut lines = vec!["Direktori bawaan: ~/Downloads atau --watch/--isolate-dir pada unit layanan.".to_string()];
-            lines.extend(result.watch.iter().map(|p| format!("watch {}", host::safe(&p.to_string_lossy()))));
-            lines.extend(result.exclude.iter().map(|p| format!("exclude {}", host::safe(&p.to_string_lossy()))));
+            let mut lines = vec![
+                "Direktori bawaan: ~/Downloads atau --watch/--isolate-dir pada unit layanan."
+                    .to_string(),
+            ];
+            lines.extend(
+                result
+                    .watch
+                    .iter()
+                    .map(|p| format!("watch {}", host::safe(&p.to_string_lossy()))),
+            );
+            lines.extend(
+                result
+                    .exclude
+                    .iter()
+                    .map(|p| format!("exclude {}", host::safe(&p.to_string_lossy()))),
+            );
             lines.push(match result.quick_hours {
                 Some(h) => format!("quick-scan setiap {h} jam saat idle"),
                 None => "quick-scan dimatikan".into(),

@@ -145,6 +145,7 @@ pub fn snapshot() -> Value {
         "power_supplies": power_supplies(Path::new("/sys/class/power_supply")),
         "thermal_zones": thermal_zones(),
         "hwmon_temperatures": hwmon_temperatures(),
+        "intel_gpu": intel_gpu(),
         "nvidia_runtime": nvidia_runtime(),
         "largest_rss_processes": rss_sample(),
         "cpu_count": unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) },
@@ -239,6 +240,27 @@ fn thermal_zones() -> Vec<Value> {
             let path = zone.path();
             json!({"type": read(path.join("type")), "temperature_millidegrees_c": number(&path, "temp")})
         }).collect()
+}
+
+/// iGPU Intel (i915): frekuensi aktual dan residensi RC6 dari sysfs; utilisasi diturunkan dari selisih RC6.
+fn intel_gpu() -> Option<Value> {
+    fs::read_dir("/sys/class/drm").into_iter().flatten().flatten().find_map(|entry| {
+        let dir = entry.path();
+        let name = entry.file_name();
+        let name = name.to_str()?;
+        if !name.strip_prefix("card").is_some_and(|i| i.bytes().all(|b| b.is_ascii_digit()) && !i.is_empty()) {
+            return None;
+        }
+        let driver = fs::read_link(dir.join("device/driver")).ok()?;
+        if driver.file_name()? != "i915" {
+            return None;
+        }
+        let rc6 = number(&dir, "gt/gt0/rc6_residency_ms").or_else(|| number(&dir, "power/rc6_residency_ms"))?;
+        Some(json!({
+            "act_freq_mhz": number(&dir, "gt_act_freq_mhz"), "max_freq_mhz": number(&dir, "gt_max_freq_mhz"),
+            "rc6_residency_ms": rc6,
+        }))
+    })
 }
 
 fn hwmon_temperatures() -> BTreeMap<&'static str, i64> {
@@ -908,5 +930,100 @@ mod tests {
         samples[3].largest_rss_processes[0].start_ticks = 10;
         assert!(growing_rss(&samples, "boot").is_empty());
         assert!(growing_rss(&samples, "different boot").is_empty());
+    }
+}
+
+/// Ringkasan SMART NVMe dari `udisks2` (D-Bus sistem, hanya properti yang di-cache; tidak memicu SmartUpdate).
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct NvmeSmart {
+    pub drive: String,
+    pub updated: u64,
+    pub critical_warning: Vec<String>,
+    pub power_on_hours: u64,
+    pub temperature_c: i64,
+    pub selftest: String,
+}
+
+pub fn parse_nvme_smart(drive: &str, json: &str) -> Option<NvmeSmart> {
+    let value: Value = serde_json::from_str(json).ok()?;
+    let data = value["data"].get(0)?;
+    let field = |name: &str| data[name]["data"].clone();
+    // udisks2 melaporkan suhu dalam kelvin; 0 berarti belum pernah diperbarui.
+    let kelvin = field("SmartTemperature").as_i64().filter(|k| *k > 0)?;
+    Some(NvmeSmart {
+        drive: host::safe(drive),
+        updated: field("SmartUpdated").as_u64()?,
+        critical_warning: field("SmartCriticalWarning")
+            .as_array()?
+            .iter()
+            .filter_map(|w| w.as_str().map(host::safe))
+            .collect(),
+        power_on_hours: field("SmartPowerOnHours").as_u64()?,
+        temperature_c: kelvin - 273,
+        selftest: host::safe(field("SmartSelftestStatus").as_str()?),
+    })
+}
+
+pub fn nvme_smart() -> anyhow::Result<Vec<NvmeSmart>> {
+    let tree = host::text(
+        "/usr/bin/busctl",
+        &["--system", "tree", "org.freedesktop.UDisks2"],
+        5,
+    )?;
+    let mut found = Vec::new();
+    for path in tree
+        .split_whitespace()
+        .filter(|word| word.starts_with("/org/freedesktop/UDisks2/drives/"))
+        .take(8)
+    {
+        if path
+            .bytes()
+            .any(|b| !(b.is_ascii_alphanumeric() || b == b'/' || b == b'_'))
+        {
+            continue;
+        }
+        let Ok(json) = host::text(
+            "/usr/bin/busctl",
+            &[
+                "--system",
+                "--json=short",
+                "call",
+                "org.freedesktop.UDisks2",
+                path,
+                "org.freedesktop.DBus.Properties",
+                "GetAll",
+                "s",
+                "org.freedesktop.UDisks2.NVMe.Controller",
+            ],
+            5,
+        ) else {
+            continue;
+        };
+        if let Some(smart) = parse_nvme_smart(path.rsplit('/').next().unwrap_or(path), &json) {
+            found.push(smart);
+        }
+    }
+    if found.is_empty() {
+        anyhow::bail!(
+            "udisks2 tidak melaporkan SMART NVMe (belum ada pembaruan, tidak ada drive NVMe, atau akses ditolak)"
+        );
+    }
+    Ok(found)
+}
+
+#[cfg(test)]
+mod smart_tests {
+    use super::*;
+
+    #[test]
+    fn parses_cached_udisks_nvme_properties_and_rejects_never_updated_data() {
+        let json = r#"{"type":"a{sv}","data":[{"SmartUpdated":{"type":"t","data":1796587332},
+            "SmartCriticalWarning":{"type":"as","data":["temperature"]},"SmartPowerOnHours":{"type":"t","data":3836},
+            "SmartTemperature":{"type":"q","data":319},"SmartSelftestStatus":{"type":"s","data":"success"}}]}"#;
+        let smart = parse_nvme_smart("D", json).unwrap();
+        assert_eq!((smart.temperature_c, smart.power_on_hours), (46, 3836));
+        assert_eq!(smart.critical_warning, ["temperature"]);
+        assert!(parse_nvme_smart("D", &json.replace("319", "0")).is_none());
+        assert!(parse_nvme_smart("D", "{}").is_none());
     }
 }

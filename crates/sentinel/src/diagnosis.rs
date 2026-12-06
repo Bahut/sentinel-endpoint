@@ -37,6 +37,8 @@ pub struct Sample {
     pub swap_pages: Option<u64>,
     pub oom: Option<u64>,
     pub temp_mc: Option<i64>,
+    pub gpu_mhz: Option<u64>,
+    pub gpu_rc6_ms: Option<u64>,
     pub cpu_package_mc: Option<i64>,
     pub nvme_composite_mc: Option<i64>,
     pub blocked: Vec<(u64, String)>,
@@ -128,6 +130,8 @@ pub fn parse_sample(line: &str) -> Option<Sample> {
         .flatten()
         .filter_map(|z| z["temperature_millidegrees_c"].as_i64())
         .max();
+    s.gpu_mhz = v["intel_gpu"]["act_freq_mhz"].as_u64();
+    s.gpu_rc6_ms = v["intel_gpu"]["rc6_residency_ms"].as_u64();
     s.cpu_package_mc = v["hwmon_temperatures"]["cpu_package"].as_i64();
     s.nvme_composite_mc = v["hwmon_temperatures"]["nvme_composite"].as_i64();
     s.blocked = v["blocked_processes"]
@@ -185,6 +189,7 @@ pub struct Rates {
     pub swap_pps: Option<f64>,
     pub disk_busy: Option<f64>,
     pub disk_mbps: Option<f64>,
+    pub gpu_busy: Option<f64>,
 }
 
 /// Laju antara dua sampel berurutan dalam boot yang sama; jeda di luar 1–180 s diabaikan.
@@ -215,7 +220,14 @@ pub fn rates(a: &Sample, b: &Sample) -> Option<Rates> {
             sectors += d.read.saturating_sub(p.read) + d.written.saturating_sub(p.written);
         }
     }
+    // RC6 = GPU tidur; waktu tidak-RC6 ≈ aktif. Penghitung yang mundur diabaikan.
+    let gpu_busy = b
+        .gpu_rc6_ms
+        .zip(a.gpu_rc6_ms)
+        .and_then(|(x, y)| x.checked_sub(y))
+        .map(|d| (100.0 - d as f64 / (dt as f64 * 10.0)).clamp(0.0, 100.0));
     Some(Rates {
+        gpu_busy,
         cpu,
         swap_pps,
         disk_busy: busy,
@@ -1007,8 +1019,36 @@ pub fn report(state: &Path, previous: bool) -> Vec<String> {
         );
     }
     head.missing.push("Utilisasi, VRAM, dan suhu GPU tidak tersedia pada driver nouveau; overheating GPU tidak dapat dinilai.".into());
-    head.missing.push("Statistik I/O dan pesan kernel tidak mengukur kesehatan SMART/NVMe; status kesehatan SSD tidak diketahui.".into());
+    let smart = health::nvme_smart();
+    match &smart {
+        Ok(list) => {
+            for d in list {
+                head.sources.push(format!(
+                    "SMART NVMe {} (udisks2, tersimpan; diperbarui {}): peringatan kritis {}; {} jam hidup; {} °C; self-test {}",
+                    d.drive, iso(d.updated),
+                    if d.critical_warning.is_empty() { "tidak ada".into() } else { d.critical_warning.join(",") },
+                    d.power_on_hours, d.temperature_c, d.selftest));
+            }
+            head.missing.push("SMART NVMe hanya mencakup ringkasan controller (tanpa persentase keausan atau log error); nilai yang tersimpan dapat lebih lama dari insiden.".into());
+        }
+        Err(error) => head
+            .missing
+            .push(format!("Kesehatan SSD tidak diketahui: {error}")),
+    }
     let mut events = journal_events(index, &mut head);
+    if let Ok(list) = &smart {
+        for d in list.iter().filter(|d| !d.critical_warning.is_empty()) {
+            events.push(Event {
+                kind: Kind::Storage,
+                ts: d.updated,
+                text: format!(
+                    "SMART NVMe {} melaporkan peringatan kritis: {}",
+                    d.drive,
+                    d.critical_warning.join(",")
+                ),
+            });
+        }
+    }
     events.extend(hyprland_reports(first, last));
     events.sort_by_key(|e| e.ts);
     let orderly = if previous {
@@ -1256,6 +1296,22 @@ mod tests {
         (0..8)
             .filter_map(|i| parse_sample(&f(1000 + i * 60)))
             .collect()
+    }
+
+    #[test]
+    fn igpu_busy_comes_from_rc6_delta_and_ignores_resets_or_missing_data() {
+        let with = |ts: u64, rc6: u64| {
+            parse_sample(&line(ts, "boot", 10, 0, 500, 0, 50_000).replace("\"blocked_processes\"",
+            &format!("\"intel_gpu\": {{\"act_freq_mhz\": 700, \"rc6_residency_ms\": {rc6}}}, \"blocked_processes\""))).unwrap()
+        };
+        let (a, b) = (with(1000, 1_000), with(1060, 1_000 + 45_000));
+        assert_eq!(rates(&a, &b).unwrap().gpu_busy, Some(25.0));
+        assert_eq!(a.gpu_mhz, Some(700));
+        assert!(rates(&b, &a).is_none());
+        let reset = with(1060, 10);
+        assert_eq!(rates(&a, &reset).unwrap().gpu_busy, None);
+        let none = parse_sample(&line(1060, "boot", 10, 0, 500, 0, 50_000)).unwrap();
+        assert_eq!(rates(&a, &none).unwrap().gpu_busy, None);
     }
 
     #[test]

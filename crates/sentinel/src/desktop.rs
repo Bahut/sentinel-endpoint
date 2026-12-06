@@ -1,5 +1,5 @@
 //! Read models for the local desktop. No new collection service or data store.
-use crate::{diagnosis, host, privacy, service, status};
+use crate::{diagnosis, health, host, privacy, service, status};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -109,6 +109,8 @@ pub struct Point {
     pub temperature: Option<f64>,
     pub cpu_temperature: Option<f64>,
     pub nvme_temperature: Option<f64>,
+    pub gpu_busy: Option<f64>,
+    pub gpu_mhz: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -120,6 +122,8 @@ pub struct Performance {
     pub rss: Vec<(String, u64)>,
     pub source: &'static str,
     pub limitation: Option<String>,
+    pub smart: Vec<health::NvmeSmart>,
+    pub smart_error: Option<String>,
 }
 
 pub fn performance(state: &Path) -> Result<Performance> {
@@ -161,7 +165,13 @@ pub fn performance(state: &Path) -> Result<Performance> {
         }
     }
     let latest = samples.last();
+    let (smart, smart_error) = match health::nvme_smart() {
+        Ok(list) => (list, None),
+        Err(error) => (Vec::new(), Some(error.to_string())),
+    };
     Ok(Performance {
+        smart,
+        smart_error,
         points: points(&samples[samples.len().saturating_sub(120)..]),
         battery: latest.and_then(|sample| sample.battery.clone()),
         ac_online: latest.and_then(|sample| sample.ac_online),
@@ -192,6 +202,8 @@ fn points(samples: &[diagnosis::Sample]) -> Vec<Point> {
                 temperature: degrees(sample.temp_mc),
                 cpu_temperature: degrees(sample.cpu_package_mc),
                 nvme_temperature: degrees(sample.nvme_composite_mc),
+                gpu_busy: rates.gpu_busy,
+                gpu_mhz: sample.gpu_mhz,
             }
         })
         .collect()
