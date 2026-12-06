@@ -14,26 +14,82 @@ use std::{
 };
 
 pub fn open_at(dir: i32, path: &Path, flags: i32, mode: u32) -> io::Result<fs::File> {
-    let path = CString::new(path.as_os_str().as_encoded_bytes())?;
+    let c_path = CString::new(path.as_os_str().as_encoded_bytes())?;
     // open_how ABI: flags, mode, RESOLVE_NO_SYMLINKS (includes magic links).
     let how = [(flags | libc::O_CLOEXEC) as u64, u64::from(mode), 0x04];
     let fd = unsafe {
         libc::syscall(
             libc::SYS_openat2,
             dir,
-            path.as_ptr(),
+            c_path.as_ptr(),
             &how,
             size_of_val(&how),
         )
     };
-    if fd < 0 {
-        let error = io::Error::last_os_error();
-        return Err(io::Error::new(
-            error.kind(),
-            format!("openat2 {}: {error}", path.to_string_lossy()),
-        ));
+    if fd >= 0 {
+        return Ok(unsafe { fs::File::from_raw_fd(fd as i32) });
     }
-    Ok(unsafe { fs::File::from_raw_fd(fd as i32) })
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::ENOSYS) {
+        // systemd (RestrictSUIDSGID, implied by DynamicUser) blocks openat2 with ENOSYS.
+        return open_nofollow_walk(dir, path, flags, mode).map_err(|e| {
+            io::Error::new(e.kind(), format!("openat {}: {e}", path.to_string_lossy()))
+        });
+    }
+    Err(io::Error::new(
+        error.kind(),
+        format!("openat2 {}: {error}", path.to_string_lossy()),
+    ))
+}
+
+/// Setara RESOLVE_NO_SYMLINKS: setiap komponen dibuka dengan O_NOFOLLOW; ".." ditolak.
+fn open_nofollow_walk(dir: i32, path: &Path, flags: i32, mode: u32) -> io::Result<fs::File> {
+    use std::path::Component;
+    let parts: Vec<_> = path.components().collect();
+    let mut current = if path.is_absolute() {
+        fs::File::open("/")?
+    } else {
+        let fd = unsafe { libc::fcntl(dir, libc::F_DUPFD_CLOEXEC, 0) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        unsafe { fs::File::from_raw_fd(fd) }
+    };
+    let names: Vec<_> = parts
+        .iter()
+        .filter_map(|c| match c {
+            Component::Normal(n) => Some(Ok(*n)),
+            Component::CurDir | Component::RootDir => None,
+            _ => Some(Err(io::Error::from_raw_os_error(libc::EXDEV))),
+        })
+        .collect::<io::Result<_>>()?;
+    let Some((last, parents)) = names.split_last() else {
+        return Ok(current);
+    };
+    let step = |from: &fs::File, name: &std::ffi::OsStr, f: i32, m: u32| -> io::Result<fs::File> {
+        let c = CString::new(name.as_encoded_bytes())?;
+        let fd = unsafe {
+            libc::openat(
+                from.as_raw_fd(),
+                c.as_ptr(),
+                f | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                m,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { fs::File::from_raw_fd(fd) })
+    };
+    for name in parents {
+        current = step(&current, name, libc::O_PATH | libc::O_DIRECTORY, 0)?;
+    }
+    let file = step(&current, last, flags, mode)?;
+    // O_PATH|O_NOFOLLOW membuka symlink itu sendiri; tolak seperti RESOLVE_NO_SYMLINKS.
+    if file.metadata()?.file_type().is_symlink() && flags & libc::O_PATH != 0 {
+        return Err(io::Error::from_raw_os_error(libc::ELOOP));
+    }
+    Ok(file)
 }
 
 pub fn now() -> u64 {
@@ -340,6 +396,23 @@ mod tests {
         let tail = history_tail(work.path(), "telemetry.jsonl", 3).unwrap();
         assert!(tail.last().unwrap().contains("\"n\":3499"));
         assert_eq!(tail.len(), 3);
+    }
+
+    #[test]
+    fn nofollow_walk_matches_openat2_symlink_policy() {
+        let work = tempfile::tempdir().unwrap();
+        let real = work.path().join("real");
+        fs::create_dir(&real).unwrap();
+        fs::write(real.join("f"), b"x").unwrap();
+        std::os::unix::fs::symlink(&real, work.path().join("alias")).unwrap();
+        std::os::unix::fs::symlink(real.join("f"), real.join("link")).unwrap();
+        let open = |p: &Path| open_nofollow_walk(libc::AT_FDCWD, p, libc::O_PATH, 0);
+        assert!(open(&real.join("f")).is_ok());
+        assert!(open(&work.path().join("alias/f")).is_err());
+        assert!(open(&real.join("link")).is_err());
+        assert!(
+            open_nofollow_walk(libc::AT_FDCWD, &real.join("../real/f"), libc::O_PATH, 0).is_err()
+        );
     }
 
     #[test]

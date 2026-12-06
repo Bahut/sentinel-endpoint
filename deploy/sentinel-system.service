@@ -28,9 +28,8 @@ RestrictRealtime=yes
 LockPersonality=yes
 SystemCallArchitectures=native
 SystemCallFilter=~@mount @raw-io @reboot @swap @obsolete @debug
-# DynamicUser=yes otomatis menyalakan RestrictSUIDSGID=yes; seccomp lalu membuat openat2 (proteksi
-# symlink SENTINEL) gagal dengan ENOSYS. Risiko setuid tetap tertutup NoNewPrivileges + capability kosong.
-RestrictSUIDSGID=no
+# DynamicUser=yes memaksa RestrictSUIDSGID=yes, yang membuat systemd memblokir openat2 (ENOSYS);
+# SENTINEL otomatis memakai fallback openat(O_NOFOLLOW) per komponen dengan jaminan tanpa-symlink yang sama.
 MemoryDenyWriteExecute=yes
 Nice=10
 CPUWeight=10
