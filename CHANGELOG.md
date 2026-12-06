@@ -1,5 +1,12 @@
 # Riwayat perubahan
 
+## 0.4.0 — Advanced System Diagnostics and Reliability
+
+- `sentinel report [--previous]` mengurutkan hipotesis dari telemetri dan jurnal kernel, dengan label bukti serta data yang tidak tersedia.
+- Timer sistem mengambil sampel secara independen dari sesi grafis. Tab Performance menampilkan telemetri historis dan insiden yang dicatat kolektor.
+- Rotasi membatasi telemetri lokal, mempertahankan arsip keamanan, dan memungkinkan pembacaan kembali setelah baris log terpotong.
+- Suhu paket CPU dan komposit NVMe ditampilkan terpisah. Laporan menyebutkan keterbatasan SMART dan sensor GPU.
+
 ## 0.3.0 — Security Hardening and Advanced Endpoint Detection
 
 - Keamanan: I/O state dan karantina dipin ke inode tervalidasi tanpa mengikuti symlink; sandbox seccomp pada unit pengguna dan unit diagnostik sistem.
