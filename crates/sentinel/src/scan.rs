@@ -180,8 +180,9 @@ fn scan_one(state: &Path, path: &Path, engine: Engine, rules: Option<&Path>) -> 
         ));
     }
     if let Some(rules) = rules {
+        let rules = std::path::absolute(rules)?;
         let rules = rules.to_str().context("YARA rules path is not UTF-8")?;
-        let matches = host::text("/usr/bin/yara", &["-a", "10", "--", rules, staged_path], 14)?;
+        let matches = host::text("/usr/bin/yara", &["-a", "10", rules, staged_path], 14)?;
         if !matches.trim().is_empty() {
             let rules = host::safe(
                 &matches
