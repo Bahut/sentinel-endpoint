@@ -261,8 +261,10 @@ fn main() -> Result<()> {
         }
         Action::Diagnose { previous } => {
             let mut lines = health::diagnose(previous)?;
+            let state = host::state()?;
+            lines.extend(health::pressure_diagnosis(&state, previous));
             if !previous {
-                lines.extend(health::memory_diagnosis(&host::state()?));
+                lines.extend(health::memory_diagnosis(&state));
             }
             lines
         }

@@ -10,6 +10,7 @@ Working directory: `~/sentinel`. Rustup stable is in `~/.cargo/bin`.
 - Scoped isolation now keeps both a verified non-executable sample and the moved original inode. Unit and host clamd tests cover hash failure, duplicate samples, actual isolation, no-overwrite restoration, replacement preservation and confirmed deletion.
 - Inotify now reports scanner failures and coverage gaps, checks mountinfo, queues a bounded initial removable inventory and respects path/SHA-256 exclusions. Mount inventory and exclusions have fixture tests; physical USB remains untested.
 - Privacy separates playback monitors from hardware inputs and recognizes Hyprland portal video nodes using active links plus the source client executable. Tests include spoofed and matching portal identities; the live PipeWire graph remains readable. Physical screen sharing was not initiated.
+- Diagnostics now persist PSI history, battery, AC/USB power, temperatures and NVIDIA runtime power state with durable writes and preserved security-log archives. Live BAT1/ACAD and suspended nouveau GPU readings verified. Repeated PSI samples are reported as evidence, not proof of a crash cause.
 
 ## Completed
 

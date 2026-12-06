@@ -3,7 +3,7 @@ use serde::Deserialize;
 use std::{
     fs,
     io::{BufRead, BufReader, Read},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
     time::{SystemTime, UNIX_EPOCH},
@@ -137,28 +137,74 @@ pub fn record(state: &Path, file: &str, value: serde_json::Value) -> Result<()> 
     let gate = private_file(&state.join(format!("{file}.lock")))?;
     lock(&gate, false)?;
     let path = state.join(file);
+    let mut new_segment = !path.try_exists()?;
     let mut out = private_file(&path)?;
     if out.metadata()?.len() >= 1024 * 1024 {
-        fs::rename(&path, path.with_extension("previous.jsonl"))?;
+        if file == "events.jsonl" {
+            let archive = state.join("events-archive");
+            private_dir(&archive)?;
+            let segment = tempfile::Builder::new()
+                .prefix(&format!("{}-", now()))
+                .permissions(fs::Permissions::from_mode(0o700))
+                .tempdir_in(&archive)?;
+            let retained = segment.keep();
+            fs::rename(&path, retained.join("events.jsonl"))?;
+            fs::File::open(&retained)?.sync_all()?;
+            fs::File::open(&archive)?.sync_all()?;
+        } else {
+            fs::rename(&path, path.with_extension("previous.jsonl"))?;
+        }
         out = private_file(&path)?;
+        new_segment = true;
     }
     out.seek(SeekFrom::End(0))?;
     writeln!(out, "{value}")?;
+    out.sync_data()?;
+    if new_segment {
+        fs::File::open(state)?.sync_all()?;
+    }
     Ok(())
 }
 
 pub fn history(state: &Path, file: &str) -> Result<Vec<String>> {
+    Ok(history_raw(state, file)?
+        .iter()
+        .map(|line| safe(line))
+        .collect())
+}
+
+pub fn history_raw(state: &Path, file: &str) -> Result<Vec<String>> {
     let gate = private_file(&state.join(format!("{file}.lock")))?;
     lock(&gate, false)?;
     let mut lines = std::collections::VecDeque::with_capacity(40);
     let path = state.join(file);
-    for segment in [path.with_extension("previous.jsonl"), path] {
+    let previous = if file == "events.jsonl" {
+        fs::read_dir(state.join("events-archive"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let segment = entry.path().join("events.jsonl");
+                Some((
+                    fs::symlink_metadata(&segment).ok()?.modified().ok()?,
+                    segment,
+                ))
+            })
+            .max_by_key(|(time, _)| *time)
+            .map(|(_, segment)| segment)
+    } else {
+        None
+    };
+    for segment in [
+        previous.unwrap_or_else(|| path.with_extension("previous.jsonl")),
+        path,
+    ] {
         if segment.try_exists()? {
             for line in BufReader::new(private_file(&segment)?.take(2 * 1024 * 1024)).lines() {
                 if lines.len() == 40 {
                     lines.pop_front();
                 }
-                lines.push_back(safe(&line?));
+                lines.push_back(line?);
             }
         }
     }
@@ -189,4 +235,34 @@ pub fn journal_time(entry: &JournalEntry) -> String {
         .parse::<u64>()
         .map(|micros| format!("epoch {}", micros / 1_000_000))
         .unwrap_or_else(|_| "time unavailable".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotation_preserves_security_history_and_keeps_current_log_readable() {
+        let work = tempfile::tempdir().unwrap();
+        let state = work.path();
+        let old = serde_json::json!({"before": "x".repeat(1024 * 1024)});
+        record(state, "events.jsonl", old.clone()).unwrap();
+        record(state, "events.jsonl", serde_json::json!({"after": true})).unwrap();
+        let archive = fs::read_dir(state.join("events-archive"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        let stored: serde_json::Value =
+            serde_json::from_reader(fs::File::open(archive.path().join("events.jsonl")).unwrap())
+                .unwrap();
+        assert_eq!(stored, old);
+        assert!(
+            history(state, "events.jsonl")
+                .unwrap()
+                .last()
+                .unwrap()
+                .contains("after")
+        );
+    }
 }

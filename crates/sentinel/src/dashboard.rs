@@ -56,6 +56,7 @@ fn content(view: usize, state: &Path) -> Result<Vec<String>> {
         "Health" => health::report(),
         "Freeze diagnostics" => {
             let mut lines = health::diagnose(true)?;
+            lines.extend(health::pressure_diagnosis(state, true));
             lines.extend(health::memory_diagnosis(state));
             lines
         }

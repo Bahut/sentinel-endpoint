@@ -18,8 +18,9 @@ pub fn record_previous_boot(state: &Path) -> anyhow::Result<()> {
             return Ok(());
         }
     }
-    let report = diagnose(true)
+    let mut report = diagnose(true)
         .unwrap_or_else(|error| vec![format!("Previous boot evidence unavailable: {error}")]);
+    report.extend(pressure_diagnosis(state, true));
     host::record(
         state,
         "events.jsonl",
@@ -29,7 +30,9 @@ pub fn record_previous_boot(state: &Path) -> anyhow::Result<()> {
     )?;
     let mut temporary = tempfile::NamedTempFile::new_in(state)?;
     temporary.write_all(boot.as_bytes())?;
+    temporary.as_file().sync_all()?;
     temporary.persist(&marker)?;
+    fs::File::open(state)?.sync_all()?;
     Ok(())
 }
 
@@ -66,8 +69,156 @@ pub fn snapshot() -> Value {
         "load_average": read("/proc/loadavg"),
         "memory": selected("/proc/meminfo", &["MemTotal:", "MemAvailable:", "SwapTotal:", "SwapFree:"]),
         "pressure": pressure,
+        "power_supplies": power_supplies(Path::new("/sys/class/power_supply")),
+        "thermal_zones": thermal_zones(),
+        "nvidia_runtime": nvidia_runtime(),
         "largest_rss_processes": rss_sample(),
     })
+}
+
+fn thermal_zones() -> Vec<Value> {
+    fs::read_dir("/sys/class/thermal").into_iter().flatten().flatten()
+        .filter(|zone| zone.file_name().as_encoded_bytes().starts_with(b"thermal_zone"))
+        .take(12).map(|zone| {
+            let path = zone.path();
+            json!({"type": read(path.join("type")), "temperature_millidegrees_c": number(&path, "temp")})
+        }).collect()
+}
+
+fn number(path: &Path, key: &str) -> Option<i64> {
+    read(path.join(key))?.parse().ok()
+}
+
+fn power_supplies(root: &Path) -> Vec<Value> {
+    fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .take(16)
+        .map(|entry| {
+            let path = entry.path();
+            let energy = number(&path, "energy_full").zip(number(&path, "energy_full_design"));
+            let charge = number(&path, "charge_full").zip(number(&path, "charge_full_design"));
+            let health = energy.or(charge).and_then(|(full, design)| {
+                (full >= 0 && design > 0).then(|| full.saturating_mul(100) / design)
+            });
+            json!({
+                "supply": host::safe(&entry.file_name().to_string_lossy()),
+                "type": read(path.join("type")), "status": read(path.join("status")),
+                "online": number(&path, "online"), "capacity_pct": number(&path, "capacity"),
+                "cycle_count": number(&path, "cycle_count"), "full_vs_design_pct": health,
+            })
+        })
+        .collect()
+}
+
+fn nvidia_runtime() -> Vec<Value> {
+    fs::read_dir("/sys/class/drm")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let index = name.to_str()?.strip_prefix("card")?;
+            if index.is_empty() || !index.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            let path = entry.path().join("device");
+            if read(path.join("vendor")).as_deref() != Some("0x10de") {
+                return None;
+            }
+            let status = read(path.join("power/runtime_status"));
+            Some(json!({
+                "card": name.to_str(), "runtime_status": status,
+                "runtime_active_ms": number(&path, "power/runtime_active_time"),
+                "runtime_suspended_ms": number(&path, "power/runtime_suspended_time"),
+            }))
+        })
+        .collect()
+}
+
+#[derive(Deserialize)]
+struct PressureSample {
+    boot_id: Option<String>,
+    timestamp_epoch: u64,
+    #[serde(default)]
+    pressure: BTreeMap<String, Option<String>>,
+}
+
+fn pressure_evidence(samples: &[PressureSample], boot: &str) -> Vec<String> {
+    let mut evidence = Vec::new();
+    for (resource, category, limit) in [
+        ("cpu", "some", 50.0),
+        ("memory", "some", 10.0),
+        ("io", "full", 10.0),
+    ] {
+        let mut prior = None;
+        for sample in samples.iter().filter(|item| {
+            item.boot_id
+                .as_deref()
+                .is_some_and(|id| id.replace('-', "") == boot)
+        }) {
+            let avg = sample
+                .pressure
+                .get(resource)
+                .and_then(Option::as_deref)
+                .and_then(|psi| {
+                    psi.lines().find_map(|line| {
+                        let mut fields = line.split_whitespace();
+                        if fields.next()? != category {
+                            return None;
+                        }
+                        fields.find_map(|field| field.strip_prefix("avg10=")?.parse::<f64>().ok())
+                    })
+                });
+            if let Some(value) = avg.filter(|value| value.is_finite() && *value >= limit) {
+                if let Some((before, last)) = prior
+                    && (1..=150).contains(&sample.timestamp_epoch.saturating_sub(before))
+                {
+                    evidence.push(format!("Observed {resource} pressure ({category} avg10 {last:.1}% → {value:.1}%, epochs {before} and {}). Sustained pressure is a possible contributor, not a confirmed crash cause.", sample.timestamp_epoch));
+                    break;
+                }
+                prior = Some((sample.timestamp_epoch, value));
+            } else {
+                prior = None;
+            }
+        }
+    }
+    evidence
+}
+
+pub fn pressure_diagnosis(state: &Path, previous: bool) -> Vec<String> {
+    let boot = if previous {
+        host::text("/usr/bin/journalctl", &["--list-boots", "--no-pager"], 4)
+            .ok()
+            .and_then(|boots| {
+                boots.lines().find_map(|line| {
+                    let mut fields = line.split_whitespace();
+                    (fields.next()? == "-1")
+                        .then(|| fields.next().map(str::to_owned))
+                        .flatten()
+                })
+            })
+    } else {
+        read("/proc/sys/kernel/random/boot_id").map(|id| id.replace('-', ""))
+    };
+    let Some(boot) = boot else {
+        return vec!["Boot ID unavailable for pressure correlation.".into()];
+    };
+    let history = match host::history_raw(state, "telemetry.jsonl") {
+        Ok(history) => history,
+        Err(error) => return vec![format!("Pressure history unavailable: {error}")],
+    };
+    let samples = history
+        .iter()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect::<Vec<_>>();
+    let evidence = pressure_evidence(&samples, &boot);
+    if evidence.is_empty() {
+        vec!["No repeated PSI threshold crossings among retained samples for this boot; coverage may be sparse.".into()]
+    } else {
+        evidence
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -169,7 +320,7 @@ pub fn memory_diagnosis(state: &Path) -> Vec<String> {
     let Some(boot) = read("/proc/sys/kernel/random/boot_id") else {
         return vec!["RSS trends unavailable: no current boot ID.".into()];
     };
-    let history = match host::history(state, "telemetry.jsonl") {
+    let history = match host::history_raw(state, "telemetry.jsonl") {
         Ok(history) => history,
         Err(error) => return vec![format!("RSS history unavailable: {error}")],
     };
@@ -385,6 +536,44 @@ fn classify(message: &str) -> Option<(&'static str, &'static str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pressure_requires_two_close_samples_from_the_same_boot() {
+        let sample = |boot: &str, timestamp| PressureSample {
+            boot_id: Some(boot.into()),
+            timestamp_epoch: timestamp,
+            pressure: BTreeMap::from([(
+                "io".into(),
+                Some("some avg10=35.00\nfull avg10=12.00".into()),
+            )]),
+        };
+        assert!(
+            pressure_evidence(&[sample("abc-def", 10), sample("aaa-bbb", 70)], "abcdef").is_empty()
+        );
+        assert!(
+            pressure_evidence(&[sample("abc-def", 10), sample("abc-def", 300)], "abcdef")
+                .is_empty()
+        );
+        assert!(
+            pressure_evidence(&[sample("abc-def", 10), sample("abc-def", 70)], "abcdef")[0]
+                .contains("io pressure")
+        );
+    }
+
+    #[test]
+    fn battery_health_uses_capacity_only_when_design_capacity_is_present() {
+        let root = tempfile::tempdir().unwrap();
+        let battery = root.path().join("BAT0");
+        fs::create_dir(&battery).unwrap();
+        fs::write(battery.join("type"), "Battery\n").unwrap();
+        fs::write(battery.join("charge_full"), "4500\n").unwrap();
+        assert_eq!(
+            power_supplies(root.path())[0]["full_vs_design_pct"],
+            Value::Null
+        );
+        fs::write(battery.join("charge_full_design"), "5000\n").unwrap();
+        assert_eq!(power_supplies(root.path())[0]["full_vs_design_pct"], 90);
+    }
 
     #[test]
     fn diagnoses_kernel_evidence_without_labeling_boot_messages() {
