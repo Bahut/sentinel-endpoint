@@ -72,6 +72,27 @@ Integrity checks annotate up to eight eligible changes per run when SHA-256, mod
 
 Uninstall preserves local history and quarantine. Vendor blocking mode and Tauri are not part of this deployment. Use `sentinel doctor` for dependencies and `sentinel status` for runtime health.
 
+## Diagnostik freeze/crash (0.4)
+
+`sentinel report [--previous]` membuat laporan berbasis bukti: waktu insiden, pengukuran terakhir (CPU, RAM, swap, disk, suhu, PSI, baterai, status GPU), proses relevan, bukti kernel/jurnal, kemungkinan penyebab berperingkat, tindakan yang disarankan, dan daftar informasi yang hilang. Penyebab diberi label **bukti langsung di log** (mis. pesan OOM kernel) atau **korelasi telemetri** (ambang CPU/RAM/swap/I/O/suhu); peristiwa log tidak otomatis berarti penyebab freeze, dan data yang hilang tidak pernah dipakai sebagai bukti. Tidak ada tindakan yang dijalankan otomatis.
+
+Sumber data: telemetri kolektor sesi (`telemetry.jsonl`, dibatasi ±2 MiB) dan, bila timer sistem terpasang, satu baris `SENTINEL_TELEMETRY` per menit di jurnal (`journalctl -u sentinel-system.service`). Jurnal dipakai karena state DynamicUser tidak dapat dibaca pengguna desktop. Jurnal kernel, core dump (`systemd-coredump`, termasuk Hyprland), dan laporan crash Hyprland dibaca bila tersedia. Utilisasi/VRAM/suhu GPU tidak tersedia pada driver nouveau dan dilaporkan sebagai keterbatasan.
+
+Kolektor mencatat `performance_incident` (maks. satu per penyebab per 30 menit) ke `events.jsonl` bila skor ≥5. Tab **Performance** pada dashboard menampilkan grafik teks CPU, RAM, swap, disk, suhu, PSI dari sampel nyata, proses terbesar, baterai, GPU, dan insiden terbaru.
+
+### Timer diagnostik sistem (opsional, perlu sudo)
+
+```bash
+sudo install -o root -g root -m 755 target/release/sentinel /usr/local/libexec/sentinel
+sudo install -m 644 deploy/sentinel-system.service deploy/sentinel-system.timer /etc/systemd/system/
+sudo restorecon -v /usr/local/libexec/sentinel /etc/systemd/system/sentinel-system.*
+sudo systemctl daemon-reload && sudo systemctl enable --now sentinel-system.timer
+# rollback
+sudo systemctl disable --now sentinel-system.timer
+sudo rm /etc/systemd/system/sentinel-system.{service,timer} /usr/local/libexec/sentinel && sudo systemctl daemon-reload
+```
+Unit: DynamicUser, tanpa capability, PrivateNetwork, CPUQuota 25%, MemoryMax 192M, LimitFSIZE 8M, W^X. `systemd-analyze security` memberi skor 1,6 (OK).
+
 ## Verification
 
 ```bash

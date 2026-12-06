@@ -23,3 +23,9 @@ Use one Rust workspace with independently tested modules. Privileged actions req
 1. Tinjau ulang batas kepercayaan subprocess, state, karantina, socket clamd, pidfd, polkit, dan unit systemd. Jalankan RustSec terhadap lockfile. Uji regresi file dengan fixture lokal.
 2. Korelasikan autentikasi, perubahan listener/persistensi, dan proses yang teramati. Pisahkan bukti deteksi tanda tangan, observasi, dan dugaan; tidak ada respons otomatis dari heuristik.
 3. Perluas bukti pra-crash dan pemulihan, tampilkan metrik dan status yang benar-benar tersedia, lalu verifikasi rilis serta pengukuran konservatif pada host.
+
+## 0.4 — Advanced System Diagnostics and Reliability
+
+1. Timer sistem (DynamicUser) mengekspor telemetri ke jurnal; kolektor sesi tetap sumber utama.
+2. `diagnosis.rs`: aturan murni berbasis ambang dan klasifikasi jurnal, hipotesis berperingkat dengan label dasar bukti, keterbatasan eksplisit.
+3. Tab Performance, insiden performa, uji stabilitas dan keterbatasan penyimpanan. Reboot, USB, kamera/mikrofon, screen share hanya dengan persetujuan/perangkat.

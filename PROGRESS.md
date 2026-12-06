@@ -2,6 +2,17 @@
 
 Direktori proyek: `~/sentinel`. Rustup stable tersedia di `~/.cargo/bin`.
 
+## 0.4 — Advanced System Diagnostics and Reliability (dalam pengerjaan)
+
+- **Pemulihan layanan 15,3 s vs 27 s:** diukur ulang dua kali pada layanan terpasang: PID baru muncul pada 15,46–15,47 s dan status siap pada 15,54 s, sesuai `RestartSec=15s`. Angka 27 s sebelumnya adalah artefak skrip uji (menyertakan `sleep 12` setelah PID baru), bukan regresi.
+- `diagnosis.rs`: telemetri kini mencakup jumlah CPU, proses D-state, dan statistik disk utuh. Aturan berbasis ambang (CPU, memori/OOM, swap, I/O disk, suhu, baterai, proses D-state) dan klasifikasi jurnal (OOM, panic/lockup, GPU, penyimpanan, task hung, thermal, core dump termasuk Hyprland) menghasilkan hipotesis berperingkat berlabel **bukti langsung di log** atau **korelasi telemetri**, lengkap dengan daftar keterbatasan. 9 tes fixture: klasifikasi, peringkat, tidak ada kesimpulan dari data sehat/kosong, reset counter/jeda/ganti boot, baris telemetri terpotong.
+- `sentinel report [--previous]`, tab Performance (grafik teks dari sampel nyata), `performance_incident` di kolektor, baris penyimpanan di `status`. Uji PTY: semua baris tab Performance tampil dari telemetri nyata.
+- Telemetri bounded: tes menulis 3.500 rekaman ~0,9 KiB dan memastikan total ≤ ±2 MiB serta ekor selalu data terbaru. Arsip event tidak pernah dihapus.
+- Timer sistem: sampler menulis satu baris `SENTINEL_TELEMETRY` per menit ke jurnal karena state DynamicUser tidak terbaca pengguna desktop. Batas unit: CPUQuota 25%, MemoryMax 192M, LimitFSIZE 8M, LimitCORE 0, W^X, `systemd-analyze security` 1,6 OK. Temuan: `DynamicUser` menyalakan `RestrictSUIDSGID` yang membuat `openat2` gagal (ENOSYS) pada unit pengguna; unit sistem masih ENOSYS saat diuji, penyebab sedang diisolasi (sudo diperlukan).
+- Uji notifikasi akses audio (sumber PipeWire sintetis, tanpa merekam): peristiwa tercatat dan proses pemantau stabil.
+- Rollback: `~/.local/lib/sentinel/rollback-0.3.0/` dan `rollback-0.2.0/`.
+- Tidak dapat diuji: USB fisik (tidak ada perangkat lepas), screen share Wayland nyata (butuh interaksi Anda), startup setelah reboot (butuh persetujuan).
+
 ## 0.3 — Security Hardening and Advanced Endpoint Detection
 
 - Audit statis terpisah dari klaim v0.2 meninjau argv subprocess, socket clamd, kebijakan polkit, pidfd, scope isolasi, file state, karantina, dan unit systemd. Tidak ditemukan jalur shell dari input pengguna pada helper Rust yang ditinjau; otorisasi firewall tetap pada firewalld/polkit. Ini bukan audit vendor eksternal.

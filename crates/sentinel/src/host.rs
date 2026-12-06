@@ -27,7 +27,11 @@ pub fn open_at(dir: i32, path: &Path, flags: i32, mode: u32) -> io::Result<fs::F
         )
     };
     if fd < 0 {
-        return Err(io::Error::last_os_error());
+        let error = io::Error::last_os_error();
+        return Err(io::Error::new(
+            error.kind(),
+            format!("openat2 {}: {error}", path.to_string_lossy()),
+        ));
     }
     Ok(unsafe { fs::File::from_raw_fd(fd as i32) })
 }
