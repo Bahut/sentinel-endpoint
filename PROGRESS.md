@@ -9,6 +9,7 @@ Working directory: `~/sentinel`. Rustup stable is in `~/.cargo/bin`.
 - SELinux blocked `SCM_RIGHTS` descriptor passing. Switched desktop scanner and vendor fanotify service to local socket streaming; EICAR passed on the host with MAC enforcement active. Fanotify logged EICAR in Downloads in observation mode.
 - Scoped isolation now keeps both a verified non-executable sample and the moved original inode. Unit and host clamd tests cover hash failure, duplicate samples, actual isolation, no-overwrite restoration, replacement preservation and confirmed deletion.
 - Inotify now reports scanner failures and coverage gaps, checks mountinfo, queues a bounded initial removable inventory and respects path/SHA-256 exclusions. Mount inventory and exclusions have fixture tests; physical USB remains untested.
+- Privacy separates playback monitors from hardware inputs and recognizes Hyprland portal video nodes using active links plus the source client executable. Tests include spoofed and matching portal identities; the live PipeWire graph remains readable. Physical screen sharing was not initiated.
 
 ## Completed
 

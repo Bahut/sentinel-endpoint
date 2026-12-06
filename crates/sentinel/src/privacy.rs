@@ -8,7 +8,7 @@ use std::{
     io::Read,
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
-        unix::fs::MetadataExt,
+        unix::fs::{FileTypeExt, MetadataExt},
     },
     path::{Path, PathBuf},
 };
@@ -20,6 +20,7 @@ pub struct Observation {
     pid: Option<u32>,
     executable: Option<PathBuf>,
     source: String,
+    application_label: Option<String>,
 }
 
 pub struct Snapshot {
@@ -35,7 +36,7 @@ fn number(value: &Value) -> Option<u32> {
         .or_else(|| value.as_str()?.parse().ok())
 }
 
-fn graph(bytes: &[u8]) -> Result<BTreeSet<Observation>> {
+fn graph(bytes: &[u8], resolve: impl Fn(u32) -> Option<PathBuf>) -> Result<BTreeSet<Observation>> {
     let objects: Vec<Value> = serde_json::from_slice(bytes)?;
     if !objects
         .iter()
@@ -66,12 +67,35 @@ fn graph(bytes: &[u8]) -> Result<BTreeSet<Observation>> {
         let sink = &sink["info"]["props"];
         let name = source["node.name"].as_str().unwrap_or("unknown node");
         let api = source["device.api"].as_str().unwrap_or_default();
+        let source_pid =
+            client(source, &objects).and_then(|props| number(&props["pipewire.sec.pid"]));
+        let portal_executable = source_pid.and_then(&resolve);
+        let screen = name.starts_with("xdph-streaming-")
+            && portal_executable
+                .as_deref()
+                .and_then(Path::file_name)
+                .is_some_and(|name| name == "xdg-desktop-portal-hyprland");
         let kind = match (source["media.class"].as_str(), sink["media.class"].as_str()) {
+            (Some("Audio/Source" | "Audio/Sink"), Some("Stream/Input/Audio"))
+                if name.ends_with(".monitor")
+                    || source["media.class"] == "Audio/Sink"
+                    || source["device.class"] == "monitor" =>
+            {
+                "audio monitor (playback source)"
+            }
+            (Some("Audio/Source"), Some("Stream/Input/Audio"))
+                if matches!(api, "alsa" | "bluez5") =>
+            {
+                "microphone or hardware audio input"
+            }
             (Some("Audio/Source"), Some("Stream/Input/Audio")) => "audio input",
             (Some("Video/Source"), Some("Stream/Input/Video"))
                 if matches!(api, "v4l2" | "libcamera") =>
             {
                 "camera"
+            }
+            (Some("Video/Source"), Some("Stream/Input/Video") | None) if screen => {
+                "Hyprland screen share"
             }
             (Some("Video/Source"), Some("Stream/Input/Video")) => {
                 "video input (screen capture possible)"
@@ -79,19 +103,30 @@ fn graph(bytes: &[u8]) -> Result<BTreeSet<Observation>> {
             _ => continue,
         };
         // User-controlled application.process.id is not an attribution credential.
-        let pid = number(&sink["client.id"])
-            .and_then(|id| objects.get(&id))
-            .filter(|object| object["type"] == "PipeWire:Interface:Client")
-            .and_then(|object| number(&object["info"]["props"]["pipewire.sec.pid"]));
+        let consumer = client(sink, &objects);
+        let pid = consumer.and_then(|props| number(&props["pipewire.sec.pid"]));
+        let label = consumer
+            .and_then(|props| props["application.name"].as_str())
+            .map(|name| host::safe(&name.chars().take(120).collect::<String>()));
         observations.insert(Observation {
             kind,
-            evidence: "active PipeWire link; client PID may be a proxy",
+            evidence: if screen {
+                "active portal video link; consumer attribution may be a proxy"
+            } else {
+                "active PipeWire link; client PID may be a proxy"
+            },
             pid,
-            executable: pid.and_then(executable),
+            executable: pid.and_then(&resolve),
             source: host::safe(name),
+            application_label: label,
         });
     }
     Ok(observations)
+}
+
+fn client<'a>(node: &Value, objects: &'a BTreeMap<u32, Value>) -> Option<&'a Value> {
+    let object = objects.get(&number(&node["client.id"])?)?;
+    (object["type"] == "PipeWire:Interface:Client").then_some(&object["info"]["props"])
 }
 
 fn executable(pid: u32) -> Option<PathBuf> {
@@ -127,12 +162,20 @@ fn devices() -> BTreeSet<Observation> {
             } else {
                 continue;
             };
+            if !descriptor
+                .path()
+                .metadata()
+                .is_ok_and(|metadata| metadata.file_type().is_char_device())
+            {
+                continue;
+            }
             observations.insert(Observation {
                 kind,
                 evidence: "open device descriptor; streaming not established",
                 pid: Some(pid),
                 executable: executable(pid),
                 source: host::safe(&path),
+                application_label: None,
             });
         }
     }
@@ -145,7 +188,7 @@ pub fn snapshot() -> Snapshot {
         if !output.status.success() {
             bail!("pw-dump failed ({})", output.status);
         }
-        graph(&output.bytes)
+        graph(&output.bytes, executable)
     }) {
         Ok(graph) => {
             observations.extend(graph);
@@ -191,7 +234,8 @@ pub fn report(state: &Path) -> Result<Vec<String>> {
     let allow = allowlist(state)?;
     let snapshot = snapshot();
     let mut lines = vec![format!("Observed at Unix epoch {} | {}", snapshot.timestamp, snapshot.graph_status),
-        "Only visible processes and graph links are included. Access observations are not malware verdicts.".into()];
+        "Only visible processes and graph links are included; polling can miss short sessions. App labels are self-declared metadata.".into(),
+        "Wayland capture outside the visible PipeWire graph cannot be inferred.".into()];
     if snapshot.observations.is_empty() {
         lines.push("No matching access was visible in this snapshot.".into());
     }
@@ -206,7 +250,7 @@ pub fn report(state: &Path) -> Result<Vec<String>> {
 
 fn describe(observation: &Observation, trusted: bool) -> String {
     format!(
-        "{} | {} | PID {} | {} | {} | {}",
+        "{} | {} | PID {} | {} | {} | {}{}",
         if trusted {
             "allowlisted observation"
         } else {
@@ -225,7 +269,12 @@ fn describe(observation: &Observation, trusted: bool) -> String {
             .as_deref()
             .unwrap_or("unavailable"),
         observation.source,
-        observation.evidence
+        observation.evidence,
+        observation
+            .application_label
+            .as_ref()
+            .map(|label| format!(" | app label: {label}"))
+            .unwrap_or_default()
     )
 }
 
@@ -344,6 +393,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn distinguishes_playback_monitor_from_microphone_and_does_not_trust_a_portal_name() {
+        let fixture = br#"[
+            {"id":0,"type":"PipeWire:Interface:Core"},
+            {"id":1,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Audio/Source","node.name":"sink.monitor","device.api":"alsa"}}},
+            {"id":2,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Stream/Input/Audio"}}},
+            {"id":3,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Video/Source","node.name":"xdph-streaming-spoof","client.id":7}}},
+            {"id":4,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Stream/Input/Video"}}},
+            {"id":5,"type":"PipeWire:Interface:Link","info":{"state":"active","output-node-id":1,"input-node-id":2}},
+            {"id":6,"type":"PipeWire:Interface:Link","info":{"state":"active","output-node-id":3,"input-node-id":4}},
+            {"id":7,"type":"PipeWire:Interface:Client","info":{"props":{"pipewire.sec.pid":543}}}
+        ]"#;
+        let matches = graph(fixture, |_| None).unwrap();
+        assert!(
+            matches
+                .iter()
+                .any(|item| item.kind == "audio monitor (playback source)")
+        );
+        assert!(
+            matches
+                .iter()
+                .any(|item| item.kind == "video input (screen capture possible)")
+        );
+        assert!(
+            !matches
+                .iter()
+                .any(|item| item.kind == "Hyprland screen share")
+        );
+        let matches = graph(fixture, |pid| {
+            (pid == 543).then(|| PathBuf::from("/usr/libexec/xdg-desktop-portal-hyprland"))
+        })
+        .unwrap();
+        assert!(
+            matches
+                .iter()
+                .any(|item| item.kind == "Hyprland screen share")
+        );
+    }
+
+    #[test]
     fn distinguishes_active_source_links_and_ignores_claimed_pid() {
         let fixture = br#"[
           {"id":0,"type":"PipeWire:Interface:Core"},
@@ -353,11 +441,11 @@ mod tests {
           {"id":4,"type":"PipeWire:Interface:Link","info":{"state":"active","output-node-id":1,"input-node-id":2}},
           {"id":5,"type":"PipeWire:Interface:Link","info":{"state":"paused","output-node-id":1,"input-node-id":2}}
         ]"#;
-        let observations = graph(fixture).unwrap();
+        let observations = graph(fixture, |_| None).unwrap();
         assert_eq!(observations.len(), 1);
         let observation = observations.first().unwrap();
         assert_eq!(observation.kind, "audio input");
         assert_eq!(observation.pid, Some(777));
-        assert!(graph(b"[]").is_err());
+        assert!(graph(b"[]", |_| None).is_err());
     }
 }
