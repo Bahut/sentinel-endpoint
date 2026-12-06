@@ -28,6 +28,7 @@ export function PrivacyPage({ data, action, busy }: {
           return <li key={i}>
             <div><strong>{item.application_label ?? executable ?? item.source}</strong>
               <p>{item.kind} · {item.evidence}</p>
+              <p className={item.confidence === "low" ? "warning" : "good"}>Keyakinan atribusi: {{ high: "tinggi", medium: "sedang", low: "rendah" }[item.confidence]}{item.comm ? ` · proses ${item.comm}` : ""}</p>
               <p className="muted">{item.source} · PID {pid ?? "tak terlihat"}{executable && trusted.includes(executable) ? " · tepercaya" : ""}</p>
             </div>
             {direct && pid !== null && executable && <button className="danger" disabled={busy}

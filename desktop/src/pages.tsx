@@ -1,5 +1,5 @@
 import { Activity, Archive, Camera, Cpu, DatabaseZap, FolderOpen, Mic, ShieldCheck } from "lucide-react";
-import type { Performance, PrivacySnapshot, Protection, ScanResult, ScanSummary, Target, View } from "./api";
+import type { Action, MonitorConfig, Performance, PrivacySnapshot, Protection, ScanResult, ScanSummary, Target, View } from "./api";
 import { Chart } from "./chart";
 import { Database, Empty, EventList, Metric, ProtectionBadge, Section, percent, timestamp, unavailable } from "./components";
 
@@ -57,17 +57,18 @@ export function Overview({ data }: { data: Extract<View, {page: "overview"}>["da
   </>;
 }
 
-export function Antivirus({ data, busy, progress, result, start }: {
+export function Antivirus({ data, busy, progress, result, start, action }: {
   data: Extract<View, {page: "antivirus"}>["data"]; busy: boolean; progress: ScanSummary | null;
-  result: ScanResult | null; start: (target: Target) => void;
+  result: ScanResult | null; start: (target: Target) => void; action: (request: Action) => void;
 }) {
-  const { protection, history } = data;
+  const { protection, history, monitor } = data;
   const counts = progress ?? result?.summary;
   return <>
     <Section title="Pemindaian manual" detail="Pilih target lokal. Pemindaian menggunakan clamd dan menyimpan salinan atas deteksi terkonfirmasi.">
       <div className="actions">
         <button className="primary" disabled={busy} onClick={() => start("file")}><Activity size={16} />Pilih file</button>
         <button disabled={busy} onClick={() => start("directory")}><FolderOpen size={16} />Pilih direktori</button>
+        <button disabled={busy} onClick={() => start("home")}><DatabaseZap size={16} />Pindai penuh home</button>
       </div>
       {(busy || result) && <div className="scan-status" aria-live="polite">
         {busy ? <p>Menunggu pilihan atau hasil pemindaian…</p> : result && <p className={result.complete ? undefined : "warning"}>
@@ -81,10 +82,51 @@ export function Antivirus({ data, busy, progress, result, start }: {
         </div>}
       </div>}
     </Section>
+    <MonitorPanel protection={protection} monitor={monitor} action={action} busy={busy} />
     <div className="grid gap-4 lg:grid-cols-2"><Coverage protection={protection} />
       <Section title="Database tanda tangan"><Database protection={protection} /></Section></div>
     <Section title="Riwayat antivirus"><EventList rows={history} /></Section>
   </>;
+}
+
+function PathList({ paths, remove, busy, empty }: { paths: string[]; remove: (path: string) => void; busy: boolean; empty: string }) {
+  if (!paths.length) return <Empty>{empty}</Empty>;
+  return <ul className="data-list">{paths.map(path => <li key={path}><code>{path}</code>
+    <button disabled={busy} onClick={() => remove(path)}>Hapus</button></li>)}</ul>;
+}
+
+function MonitorPanel({ protection, monitor, action, busy }: {
+  protection: Protection; monitor: MonitorConfig; action: (request: Action) => void; busy: boolean;
+}) {
+  const beat = protection.heartbeat;
+  const loaded = new Set(beat?.roots ?? []);
+  const pending = monitor.watch.filter(path => !loaded.has(path));
+  return <Section title="Direktori yang dipantau" detail="Cakupan nyata dari heartbeat kolektor; penambahan hanya menyalin ke karantina, tanpa isolasi otomatis.">
+    <div className="actions">
+      <button disabled={busy} onClick={() => action({ kind: "watch_standard", name: "Documents" })}>+ Documents</button>
+      <button disabled={busy} onClick={() => action({ kind: "watch_standard", name: "Desktop" })}>+ Desktop</button>
+      <button disabled={busy} onClick={() => action({ kind: "watch_pick" })}><FolderOpen size={15} />Pilih direktori…</button>
+      <button disabled={busy} onClick={() => action({ kind: "exclude_pick" })}>Kecualikan jalur…</button>
+    </div>
+    <h3 className="muted">Aktif dipantau{beat ? "" : " (kolektor tidak terhubung)"}</h3>
+    <PathList paths={beat?.roots ?? []} remove={path => action({ kind: "watch_remove", path })} busy={busy || !monitor.watch.length}
+      empty="Tidak ada direktori terdaftar pada heartbeat." />
+    {pending.length > 0 && <p className="notice warning">Menunggu dimuat kolektor (≤15 detik) atau gagal dibuka: {pending.join(", ")}</p>}
+    <h3 className="muted">Pengecualian</h3>
+    <PathList paths={monitor.exclude} remove={path => action({ kind: "exclude_remove", path })} busy={busy} empty="Tidak ada pengecualian dari konfigurasi." />
+    {(beat?.exclusions.length ?? 0) > monitor.exclude.length && <p className="panel-note">Pengecualian tambahan datang dari argumen layanan.</p>}
+    {monitor.warnings.length > 0 && <p className="notice warning">{monitor.warnings.join(" · ")}</p>}
+    <div className="facts">
+      <div><span>Pemindaian cepat</span><strong>{monitor.quick_hours === null ? "Dimatikan" : `Setiap ${monitor.quick_hours} jam, saat idle`}</strong></div>
+      <div><span>Terakhir dijalankan</span><strong>{beat && beat.last_quick_scan ? timestamp(beat.last_quick_scan) : "Belum pada sesi ini"}</strong></div>
+      <div><span>Berkas diantrekan terakhir</span><strong>{beat ? beat.quick_scan_files : unavailable}</strong></div>
+    </div>
+    <div className="actions">
+      <button disabled={busy} onClick={() => action({ kind: "quick_scan", hours: monitor.quick_hours === null ? 6 : null })}>
+        {monitor.quick_hours === null ? "Aktifkan pemindaian cepat" : "Matikan pemindaian cepat"}</button>
+    </div>
+    <p className="panel-note">Hanya direktori yang tercantum dipantau (tingkat atas); pemindaian cepat memeriksa berkas ≤7 hari hingga kedalaman 3, hanya saat beban rendah dan daya memadai.</p>
+  </Section>;
 }
 
 export function PerformancePage({ data }: { data: Performance }) {

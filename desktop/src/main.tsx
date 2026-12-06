@@ -154,7 +154,7 @@ function App() {
   function content() {
     switch (view?.page) {
       case "overview": return <Overview data={view.data} />;
-      case "antivirus": return <Antivirus data={view.data} busy={busy} progress={progress} result={result} start={start} />;
+      case "antivirus": return <Antivirus data={view.data} busy={busy} progress={progress} result={result} start={start} action={action} />;
       case "privacy": return <PrivacyPage data={view.data} action={action} busy={busy} />;
       case "network": return <NetworkPage data={view.data} action={action} busy={busy} />;
       case "performance": return <PerformancePage data={view.data} />;

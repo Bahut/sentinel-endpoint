@@ -12,11 +12,11 @@ const protection: Protection = {
 };
 const snapshot = { timestamp: 1800000000, graph_status: "PipeWire graph unavailable", observations: [{
   kind: "video device", evidence: "open device descriptor; streaming not established",
-  pid: 123, executable: "/usr/bin/fixture", source: "/dev/video0", application_label: null,
+  pid: 123, executable: "/usr/bin/fixture", source: "/dev/video0", application_label: null, confidence: "high" as const, comm: "fixture",
 }] };
 const views = [
   { page: "overview", data: { protection, privacy: snapshot, performance: null, quarantine_count: 1, recent: [signature] } },
-  { page: "antivirus", data: { protection, history: [signature] } },
+  { page: "antivirus", data: { protection, history: [signature], monitor: { watch: [], exclude: ["/home/f/skip"], quick_hours: 6, warnings: [] } } },
   { page: "privacy", data: { snapshot, trusted: ["/usr/bin/fixture"], history: [] } },
   { page: "network", data: {
     sockets: ["tcp LISTEN 0 16 127.0.0.1:4000 0.0.0.0:*", "tcp ESTAB 0 0 127.0.0.1:4000 127.0.0.1:4001"],
@@ -96,8 +96,12 @@ test("UI maps actions to typed IPC without sending path or confirmation for nati
   await nav(page, "Antivirus");
   await page.getByRole("button", {name: "Pilih file"}).click();
   await expect(page.getByText("Pemindaian selesai · /fixture/file")).toBeVisible();
-  await page.getByRole("button", {name: "Pilih direktori"}).click();
+  await page.getByRole("button", {name: "Pilih direktori", exact: true}).click();
   await expect(page.getByText("Pemindaian selesai · /fixture/directory")).toBeVisible();
+  await page.getByRole("button", {name: "Pindai penuh home"}).click();
+  await expect(page.getByText("Pemindaian selesai · /fixture/home")).toBeVisible();
+  await page.getByRole("button", {name: "+ Documents"}).click();
+  await page.getByRole("button", {name: "Matikan pemindaian cepat"}).click();
   await nav(page, "Karantina");
   await page.getByRole("button", {name: "Pulihkan"}).click();
   await expect(page.getByRole("status")).toContainText("Fixture: tindakan diproses");
@@ -118,8 +122,9 @@ test("UI maps actions to typed IPC without sending path or confirmation for nati
   await page.getByRole("button", {name: "Ekspor JSONL"}).click();
   const calls = await page.evaluate(() => (globalThis as typeof globalThis & {testCalls: unknown[]}).testCalls);
   expect(calls).toEqual([
-    {command: "scan_target", target: "file"}, {command: "scan_target", target: "directory"},
+    {command: "scan_target", target: "file"}, {command: "scan_target", target: "directory"}, {command: "scan_target", target: "home"},
     ...[
+      {kind: "watch_standard", name: "Documents"}, {kind: "quick_scan", hours: null},
       {kind: "restore", id: "q-fixture"}, {kind: "delete", id: "q-fixture"},
       {kind: "stop_privacy", pid: 123, executable: "/usr/bin/fixture"},
       {kind: "untrust", executable: "/usr/bin/fixture"}, {kind: "trust"},

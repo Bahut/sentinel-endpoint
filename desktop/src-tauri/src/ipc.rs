@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail};
-use sentinel::{desktop, diagnosis, host, incidents, network, privacy, scan, status};
+use sentinel::{config, desktop, diagnosis, host, incidents, network, privacy, scan, status};
 use serde::{Deserialize, Serialize};
 use std::{
     net::IpAddr,
@@ -55,6 +55,7 @@ pub enum View {
     Antivirus {
         protection: desktop::Protection,
         history: Vec<desktop::Event>,
+        monitor: config::MonitorConfig,
     },
     Privacy(desktop::Privacy),
     Network {
@@ -91,6 +92,7 @@ fn load_view(state: &Path, page: Page) -> Result<View> {
         })),
         Page::Antivirus => View::Antivirus {
             protection: desktop::protection(state),
+            monitor: config::load(state),
             history: desktop::events(state)?
                 .into_iter()
                 .filter(|e| e.category == "antivirus_signature")
@@ -188,6 +190,20 @@ pub enum Action {
     },
     Export {
         filter: desktop::EventFilter,
+    },
+    WatchStandard {
+        name: String,
+    },
+    WatchPick,
+    WatchRemove {
+        path: PathBuf,
+    },
+    ExcludePick,
+    ExcludeRemove {
+        path: PathBuf,
+    },
+    QuickScan {
+        hours: Option<u32>,
     },
 }
 
@@ -344,6 +360,43 @@ fn action(window: &WebviewWindow, state: &Path, request: Action) -> Result<Optio
             }
             privacy::set_trusted(state, &executable, false)?;
             "Aturan tepercaya dihapus.".into()
+        }
+        Action::WatchStandard { name } => {
+            let path = config::standard_dir(&name)?;
+            config::set_watch(state, &path, true)?;
+            format!("{} ditambahkan ke pemantauan; kolektor memuatnya dalam ≤15 detik.", path.display())
+        }
+        Action::WatchPick => {
+            let target = selected(window.dialog().file().set_parent(window)
+                .set_title("Pilih direktori untuk dipantau").blocking_pick_folder())?;
+            let Some(target) = target else { return Ok(None); };
+            config::set_watch(state, &target, true)?;
+            format!("{} ditambahkan ke pemantauan (salinan karantina saja, tanpa isolasi otomatis).", target.display())
+        }
+        Action::WatchRemove { path } => {
+            if !confirm(window, "Hentikan pemantauan?", format!("Berkas baru di {} tidak lagi dipindai otomatis.", path.display())) {
+                return Ok(None);
+            }
+            config::set_watch(state, &path, false)?;
+            "Direktori dihapus dari pemantauan.".into()
+        }
+        Action::ExcludePick => {
+            let target = selected(window.dialog().file().set_parent(window)
+                .set_title("Pilih jalur yang dikecualikan").blocking_pick_folder())?;
+            let Some(target) = target else { return Ok(None); };
+            if !confirm(window, "Kecualikan dari pemindaian?", format!("{}\nBerkas di jalur ini tidak akan dipindai otomatis.", target.display())) {
+                return Ok(None);
+            }
+            config::set_exclude(state, &target, true)?;
+            "Pengecualian ditambahkan.".into()
+        }
+        Action::ExcludeRemove { path } => {
+            config::set_exclude(state, &path, false)?;
+            "Pengecualian dihapus.".into()
+        }
+        Action::QuickScan { hours } => {
+            config::set_quick(state, hours)?;
+            match hours { Some(h) => format!("Pemindaian cepat setiap {h} jam saat sistem idle."), None => "Pemindaian cepat dimatikan.".into() }
         }
         Action::Export { filter } => {
             filter.validate()?;
