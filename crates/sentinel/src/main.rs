@@ -1,3 +1,4 @@
+mod dashboard;
 mod health;
 mod host;
 mod integrity;
@@ -18,6 +19,8 @@ struct Cli {
 #[derive(Subcommand)]
 enum Action {
     Status,
+    Doctor,
+    Dashboard,
     Health,
     Processes,
     Network,
@@ -75,10 +78,9 @@ enum Integrity {
 
 fn main() -> Result<()> {
     let lines = match Cli::parse().command {
-        Action::Status => vec![
-            format!("SENTINEL {}", env!("CARGO_PKG_VERSION")),
-            "Local observation tools; no privileged protection is enabled by this command.".into(),
-        ],
+        Action::Status => status(),
+        Action::Doctor => doctor(),
+        Action::Dashboard => return dashboard::run(host::state()?),
         Action::Health => health::report(),
         Action::Processes => health::processes(),
         Action::Network => network::report()?,
@@ -151,4 +153,43 @@ fn main() -> Result<()> {
     };
     println!("{}", lines.join("\n"));
     Ok(())
+}
+
+fn status() -> Vec<String> {
+    let mut lines = vec![
+        format!("SENTINEL {}", env!("CARGO_PKG_VERSION")),
+        "Local-first endpoint monitor. Presence of an engine does not prove scanning is active."
+            .into(),
+    ];
+    lines.extend(doctor());
+    lines
+}
+
+fn doctor() -> Vec<String> {
+    let mut lines = [
+        "pw-dump",
+        "ss",
+        "journalctl",
+        "notify-send",
+        "clamscan",
+        "clamdscan",
+        "clamonacc",
+        "freshclam",
+        "yara",
+        "firewall-cmd",
+        "nvidia-smi",
+    ]
+    .into_iter()
+    .map(|tool| {
+        let found = ["/usr/bin", "/usr/sbin"]
+            .iter()
+            .any(|directory| std::path::Path::new(directory).join(tool).is_file());
+        format!(
+            "{tool}: {}",
+            if found { "installed" } else { "unavailable" }
+        )
+    })
+    .collect::<Vec<_>>();
+    lines.push("GPU metrics depend on the loaded driver. Journal and process coverage depend on permissions.".into());
+    lines
 }
