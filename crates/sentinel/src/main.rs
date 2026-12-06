@@ -5,6 +5,7 @@ mod integrity;
 mod network;
 mod privacy;
 mod scan;
+mod service;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -30,6 +31,14 @@ enum Action {
     },
     Sample,
     Logs,
+    Monitor {
+        #[arg(long)]
+        watch: Vec<std::path::PathBuf>,
+        #[arg(long)]
+        daemon: bool,
+        #[arg(long)]
+        yara_rules: Option<std::path::PathBuf>,
+    },
     Scan {
         #[arg(required_unless_present = "system")]
         path: Option<std::path::PathBuf>,
@@ -98,6 +107,27 @@ fn main() -> Result<()> {
             vec!["Recorded one local health sample.".into()]
         }
         Action::Logs => host::history(&host::state()?, "events.jsonl")?,
+        Action::Monitor {
+            mut watch,
+            daemon,
+            yara_rules,
+        } => {
+            if watch.is_empty()
+                && let Some(home) = std::env::var_os("HOME")
+            {
+                watch.push(std::path::PathBuf::from(home).join("Downloads"));
+            }
+            let watch = watch
+                .iter()
+                .map(std::path::absolute)
+                .collect::<std::io::Result<Vec<_>>>()?;
+            let engine = if daemon {
+                scan::Engine::Clamd
+            } else {
+                scan::Engine::Clamav
+            };
+            return service::run(&host::state()?, &watch, engine, yara_rules.as_deref());
+        }
         Action::Integrity { action } => {
             let state = host::state()?;
             match action {

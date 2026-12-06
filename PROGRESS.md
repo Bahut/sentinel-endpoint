@@ -10,13 +10,14 @@ Working directory: `~/sentinel`. Rustup stable is in `~/.cargo/bin`.
 - Privacy: graph classification fixture and live PipeWire graph access. Active physical media, desktop notification delivery and process termination have not been verified.
 - Scanner/quarantine: tested verdict parsing, symlink rejection, hash verification, no-overwrite restore and deletion of a named copy. Missing-engine failure tested live. Real ClamAV/YARA and EICAR still require engines; originals are intentionally retained.
 - Integrity: tested content drift and symlink reporting, then created and checked a fresh baseline under temporary XDG state on Fedora.
+- Dashboard: rendered and quit successfully in a PTY. Includes diagnostic and management views; mutating actions use the CLI.
 
 ## In progress
 
-- Ratatui dashboard is next.
+- Session collector and deployment verification.
 
 ## Remaining
 
-- Terminal dashboard, session collector, and deployment artifacts.
+- Session collector and deployment artifacts.
 - Real ClamAV/YARA and safe live media tests; privileged dependencies and service activation require approval.
 - Advanced detection and response, privileged service and optional Tauri.
