@@ -4,7 +4,9 @@ use std::{net::TcpListener, process::Command};
 fn reports_a_real_loopback_listener() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap().to_string();
+    let state = tempfile::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_sentinel"))
+        .env("XDG_STATE_HOME", state.path())
         .arg("network")
         .output()
         .unwrap();

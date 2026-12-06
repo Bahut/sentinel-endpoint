@@ -51,7 +51,7 @@ fn content(view: usize, state: &Path) -> Result<Vec<String>> {
             lines.push("CLI: sentinel quarantine delete <id> --confirm".into());
             lines
         }
-        "Network" => network::report()?,
+        "Network" => network::report(state)?,
         "Processes" => health::processes(),
         "Health" => health::report(),
         "Freeze diagnostics" => {

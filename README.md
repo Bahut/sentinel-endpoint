@@ -42,6 +42,8 @@ The session collector samples privacy every 15 seconds and health once per minut
 
 `sentinel network block <IP> --zone <zone> --seconds <30–3600> --confirm` requests a temporary inbound source-IP block through firewalld's own authorization. The runtime rule expires automatically. No firewall change is triggered by a detection.
 
+`sentinel network baseline` saves currently visible non-loopback listeners and bound UDP endpoints. Later snapshots label new endpoints. Put one exact peer IP per line in `watch-ips.txt` (mode 0600) to flag configured peers. Socket snapshots do not establish which side initiated a connection.
+
 State lives in `$XDG_STATE_HOME/sentinel` or `~/.local/state/sentinel`. Each JSONL stream keeps its current and previous segment, about 1 MiB per segment. Quarantine is capped by sample size and does not age out automatically. [Trusted-app settings](deploy/trusted-apps.example.txt) are opt-in. State belongs to the desktop user; it cannot provide tamper-proof audit history against another process running as that user.
 
 ## Optional user service
