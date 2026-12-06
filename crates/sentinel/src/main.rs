@@ -2,6 +2,7 @@ mod health;
 mod host;
 mod network;
 mod privacy;
+mod scan;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -25,9 +26,39 @@ enum Action {
     },
     Sample,
     Logs,
+    Scan {
+        #[arg(required_unless_present = "system")]
+        path: Option<std::path::PathBuf>,
+        #[arg(long, conflicts_with = "path")]
+        system: bool,
+        #[arg(long)]
+        daemon: bool,
+        #[arg(long)]
+        yara_rules: Option<std::path::PathBuf>,
+    },
+    Quarantine {
+        #[command(subcommand)]
+        action: Quarantine,
+    },
     Diagnose {
         #[arg(long)]
         previous: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum Quarantine {
+    List,
+    Restore {
+        id: String,
+        destination: std::path::PathBuf,
+        #[arg(long)]
+        confirm: bool,
+    },
+    Delete {
+        id: String,
+        #[arg(long)]
+        confirm: bool,
     },
 }
 
@@ -54,6 +85,50 @@ fn main() -> Result<()> {
             vec!["Recorded one local health sample.".into()]
         }
         Action::Logs => host::history(&host::state()?, "events.jsonl")?,
+        Action::Scan {
+            path,
+            system,
+            daemon,
+            yara_rules,
+        } => {
+            let state = host::state()?;
+            let path = if system {
+                "/".into()
+            } else {
+                path.expect("CLI requires a path")
+            };
+            let engine = if daemon {
+                scan::Engine::Clamd
+            } else {
+                scan::Engine::Clamav
+            };
+            if scan::scan(&state, &path, engine, yara_rules.as_deref())? {
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+        Action::Quarantine { action } => {
+            let state = host::state()?;
+            match action {
+                Quarantine::List => scan::list(&state)?,
+                Quarantine::Restore {
+                    id,
+                    destination,
+                    confirm: true,
+                } => {
+                    scan::restore(&state, &id, &destination)?;
+                    vec![
+                        "Restored a copy without executable permissions; quarantine retained."
+                            .into(),
+                    ]
+                }
+                Quarantine::Delete { id, confirm: true } => {
+                    scan::delete(&state, &id)?;
+                    vec!["Deleted the named quarantine copy.".into()]
+                }
+                _ => anyhow::bail!("explicit --confirm is required"),
+            }
+        }
         Action::Diagnose { previous } => health::diagnose(previous)?,
     };
     println!("{}", lines.join("\n"));
