@@ -1,4 +1,4 @@
-use crate::host;
+use crate::{host, network};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use serde_json::Value;
@@ -21,6 +21,10 @@ pub struct Observation {
     pub executable: Option<PathBuf>,
     pub source: String,
     pub application_label: Option<String>,
+    /// Keyakinan atribusi/indikator: high, medium, atau low. Bukan bukti perekaman.
+    pub confidence: &'static str,
+    /// Nama proses (comm) bila terbaca.
+    pub comm: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -122,6 +126,8 @@ fn graph(bytes: &[u8], resolve: impl Fn(u32) -> Option<PathBuf>) -> Result<BTree
             executable: pid.and_then(&resolve),
             source: host::safe(name),
             application_label: label,
+            confidence: "",
+            comm: None,
         });
     }
     Ok(observations)
@@ -179,14 +185,190 @@ fn devices() -> BTreeSet<Observation> {
                 executable: executable(pid),
                 source: host::safe(&path),
                 application_label: None,
+                confidence: "",
+                comm: None,
             });
         }
     }
     observations
 }
 
+/// Perantara yang meneruskan akses atas nama aplikasi lain; atribusi PID melalui mereka lemah.
+const PROXIES: &[&str] = &[
+    "pipewire",
+    "wireplumber",
+    "pipewire-pulse",
+    "xdg-desktop-portal",
+    "xdg-desktop-portal-hyprland",
+    "xdg-desktop-portal-gtk",
+];
+
+fn comm(pid: u32) -> Option<String> {
+    fs::read_to_string(format!("/proc/{pid}/comm"))
+        .ok()
+        .map(|name| host::safe(name.trim()))
+}
+
+/// Tetapkan keyakinan atribusi dan nama proses; descriptor kernel > tautan PipeWire > tanpa PID.
+fn annotate(mut item: Observation) -> Observation {
+    item.comm = item.pid.and_then(comm);
+    let proxy = item
+        .executable
+        .as_ref()
+        .and_then(|p| p.file_name()?.to_str())
+        .is_some_and(|n| PROXIES.contains(&n));
+    item.confidence = match (
+        item.pid,
+        item.executable.is_some(),
+        item.evidence.starts_with("open device descriptor"),
+        proxy,
+    ) {
+        (_, _, _, true) | (None, ..) => "low",
+        (Some(_), true, true, _) => "high",
+        (Some(_), true, false, _) => "medium",
+        _ => "low",
+    };
+    item
+}
+
+const REMOTE_PROCESSES: &[&str] = &[
+    "xrdp",
+    "xrdp-sesman",
+    "Xvnc",
+    "x11vnc",
+    "wayvnc",
+    "vncserver",
+    "krfb",
+    "gnome-remote-de",
+    "gnome-remote-desktop-daemon",
+    "anydesk",
+    "teamviewerd",
+    "TeamViewer",
+    "rustdesk",
+    "nxserver",
+    "sunshine",
+];
+const CAPTURE_TOOLS: &[&str] = &[
+    "wf-recorder",
+    "wl-screenrec",
+    "obs",
+    "kooha",
+    "gpu-screen-reco",
+];
+
+fn remote_port(port: u16) -> bool {
+    matches!(port, 3389 | 5800 | 5900..=5910 | 5938 | 7070 | 21115..=21119 | 47984..=47990)
+}
+
+fn port_of(endpoint: &str) -> Option<u16> {
+    endpoint.rsplit_once(':')?.1.parse().ok()
+}
+
+fn ss_pid(line: &str) -> Option<u32> {
+    line.split("pid=")
+        .nth(1)?
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// Indikator remote desktop dari baris `ss`; hanya metadata soket, isi lalu lintas tidak diperiksa.
+fn remote_sockets(text: &str, resolve: &dyn Fn(u32) -> Option<PathBuf>) -> BTreeSet<Observation> {
+    let mut out = BTreeSet::new();
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let (Some(&proto), Some(&state), Some(&local), Some(&peer)) =
+            (fields.first(), fields.get(1), fields.get(4), fields.get(5))
+        else {
+            continue;
+        };
+        let Some(_) = port_of(local).filter(|p| remote_port(*p)) else {
+            continue;
+        };
+        let pid = ss_pid(line);
+        let loopback =
+            |endpoint: &str| network::address(endpoint).is_some_and(|ip| ip.is_loopback());
+        let (kind, evidence, confidence): (&'static str, &'static str, &'static str) = match state {
+            "LISTEN" | "UNCONN" if !loopback(local) => (
+                "remote desktop listener",
+                "listener on a remote-desktop port reachable beyond loopback; no evidence of an active session",
+                "medium",
+            ),
+            "ESTAB" if proto == "tcp" && !loopback(peer) => (
+                "possible active remote session",
+                "established connection on a remote-desktop port from a non-loopback peer; traffic is not inspected",
+                "high",
+            ),
+            _ => continue,
+        };
+        out.insert(Observation {
+            kind,
+            evidence,
+            pid,
+            executable: pid.and_then(resolve),
+            source: host::safe(&format!("{proto} {local} <-> {peer}")),
+            application_label: None,
+            confidence,
+            comm: pid.and_then(comm),
+        });
+    }
+    out
+}
+
+fn named_processes(root: &Path) -> BTreeSet<Observation> {
+    let mut out = BTreeSet::new();
+    for entry in fs::read_dir(root).into_iter().flatten().flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Some(name) = fs::read_to_string(entry.path().join("comm"))
+            .ok()
+            .map(|n| n.trim().to_owned())
+        else {
+            continue;
+        };
+        let (kind, evidence) = if REMOTE_PROCESSES.contains(&name.as_str()) {
+            (
+                "remote desktop software",
+                "process name matches known remote-desktop software; presence alone does not show an active session",
+            )
+        } else if CAPTURE_TOOLS.contains(&name.as_str()) {
+            (
+                "screen capture tool",
+                "process name matches a known screen recorder; capture is not confirmed",
+            )
+        } else {
+            continue;
+        };
+        out.insert(Observation {
+            kind,
+            evidence,
+            pid: Some(pid),
+            executable: executable(pid),
+            source: host::safe(&name),
+            application_label: None,
+            confidence: "medium",
+            comm: Some(host::safe(&name)),
+        });
+    }
+    out
+}
+
+fn remote_access() -> BTreeSet<Observation> {
+    let mut out = named_processes(Path::new("/proc"));
+    if let Ok(text) = network::sockets() {
+        out.extend(remote_sockets(&text, &executable));
+    }
+    out
+}
+
 pub fn snapshot() -> Snapshot {
-    let mut observations = devices();
+    let mut observations: BTreeSet<Observation> = devices().into_iter().map(annotate).collect();
     let graph_status = match host::command("/usr/bin/pw-dump", &[], 4).and_then(|output| {
         if !output.status.success() {
             bail!("pw-dump failed ({})", output.status);
@@ -194,11 +376,12 @@ pub fn snapshot() -> Snapshot {
         graph(&output.bytes, executable)
     }) {
         Ok(graph) => {
-            observations.extend(graph);
+            observations.extend(graph.into_iter().map(annotate));
             "PipeWire graph readable".into()
         }
         Err(error) => format!("PipeWire graph unavailable: {error}"),
     };
+    observations.extend(remote_access());
     Snapshot {
         observations,
         graph_status,
@@ -324,7 +507,7 @@ pub fn report(state: &Path) -> Result<Vec<String>> {
 
 fn describe(observation: &Observation, trusted: bool) -> String {
     format!(
-        "{} | {} | PID {} | {} | {} | {}{}",
+        "{} | {} | PID {} | {} | {} | {} [keyakinan {}]{}",
         if trusted {
             "allowlisted observation"
         } else {
@@ -344,6 +527,7 @@ fn describe(observation: &Observation, trusted: bool) -> String {
             .unwrap_or("unavailable"),
         observation.source,
         observation.evidence,
+        observation.confidence,
         observation
             .application_label
             .as_ref()
@@ -465,6 +649,56 @@ pub fn stop(state: &Path, pid: u32, expected: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_indicators_distinguish_listener_from_established_peer_and_ignore_loopback() {
+        let text = "tcp LISTEN 0 4 0.0.0.0:3389 0.0.0.0:* users:((\"xrdp\",pid=77,fd=11))\n\
+tcp LISTEN 0 4 127.0.0.1:5900 0.0.0.0:*\n\
+tcp ESTAB 0 0 192.168.1.2:5900 203.0.113.9:50000 users:((\"x11vnc\",pid=88,fd=5))\n\
+tcp ESTAB 0 0 127.0.0.1:5900 127.0.0.1:50000\n\
+tcp LISTEN 0 4 0.0.0.0:8080 0.0.0.0:*\n";
+        let found = remote_sockets(text, &|pid| Some(PathBuf::from(format!("/usr/bin/p{pid}"))));
+        let kinds: Vec<_> = found
+            .iter()
+            .map(|o| (o.kind, o.confidence, o.pid))
+            .collect();
+        assert_eq!(found.len(), 2, "{kinds:?}");
+        assert!(kinds.contains(&("remote desktop listener", "medium", Some(77))));
+        assert!(kinds.contains(&("possible active remote session", "high", Some(88))));
+    }
+
+    #[test]
+    fn attribution_confidence_follows_evidence_source_and_proxies() {
+        let base = |evidence, pid, exe: Option<&str>| Observation {
+            kind: "camera",
+            evidence,
+            pid,
+            executable: exe.map(PathBuf::from),
+            source: "s".into(),
+            application_label: None,
+            confidence: "",
+            comm: None,
+        };
+        let descriptor = "open device descriptor; streaming not established";
+        assert_eq!(
+            annotate(base(descriptor, Some(1), Some("/usr/bin/app"))).confidence,
+            "high"
+        );
+        assert_eq!(
+            annotate(base(
+                "active PipeWire link; client PID may be a proxy",
+                Some(1),
+                Some("/usr/bin/app")
+            ))
+            .confidence,
+            "medium"
+        );
+        assert_eq!(
+            annotate(base(descriptor, Some(1), Some("/usr/bin/pipewire"))).confidence,
+            "low"
+        );
+        assert_eq!(annotate(base(descriptor, None, None)).confidence, "low");
+    }
 
     #[test]
     fn distinguishes_playback_monitor_from_microphone_and_does_not_trust_a_portal_name() {
