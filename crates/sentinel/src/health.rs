@@ -1,6 +1,7 @@
 use crate::host;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{fs, path::Path};
+use std::{collections::BTreeMap, fs, path::Path};
 
 fn read(path: impl AsRef<Path>) -> Option<String> {
     fs::read_to_string(path)
@@ -35,7 +36,128 @@ pub fn snapshot() -> Value {
         "load_average": read("/proc/loadavg"),
         "memory": selected("/proc/meminfo", &["MemTotal:", "MemAvailable:", "SwapTotal:", "SwapFree:"]),
         "pressure": pressure,
+        "largest_rss_processes": rss_sample(),
     })
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+struct Rss {
+    pid: u32,
+    start_ticks: u64,
+    name: String,
+    bytes: u64,
+}
+
+fn rss_sample() -> Vec<Rss> {
+    let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    let Ok(page_size) = u64::try_from(page_size) else {
+        return Vec::new();
+    };
+    let mut samples = Vec::new();
+    for entry in fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Some(stat) = read(entry.path().join("stat")) else {
+            continue;
+        };
+        let Some((command, values)) = stat.rsplit_once(") ") else {
+            continue;
+        };
+        let Some((_, name)) = command.split_once('(') else {
+            continue;
+        };
+        let fields = values.split_whitespace().collect::<Vec<_>>();
+        let Some(start_ticks) = fields.get(19).and_then(|field| field.parse::<u64>().ok()) else {
+            continue;
+        };
+        let Some(pages) = fields.get(21).and_then(|field| field.parse::<u64>().ok()) else {
+            continue;
+        };
+        samples.push(Rss {
+            pid,
+            start_ticks,
+            name: host::safe(name),
+            bytes: pages.saturating_mul(page_size),
+        });
+    }
+    samples.sort_unstable_by_key(|item| std::cmp::Reverse(item.bytes));
+    samples.truncate(12);
+    samples
+}
+
+#[derive(Deserialize)]
+struct RssSample {
+    boot_id: Option<String>,
+    timestamp_epoch: u64,
+    #[serde(default)]
+    largest_rss_processes: Vec<Rss>,
+}
+
+fn growing_rss(samples: &[RssSample], boot: &str) -> Vec<String> {
+    const MIB: u64 = 1024 * 1024;
+    let mut history = BTreeMap::<_, Vec<_>>::new();
+    for sample in samples
+        .iter()
+        .filter(|sample| sample.boot_id.as_deref() == Some(boot))
+    {
+        for process in &sample.largest_rss_processes {
+            history
+                .entry((process.pid, process.start_ticks))
+                .or_default()
+                .push((sample.timestamp_epoch, process));
+        }
+    }
+    let mut lines = Vec::new();
+    for mut measurements in history.into_values() {
+        measurements.sort_unstable_by_key(|(timestamp, _)| *timestamp);
+        measurements.dedup_by_key(|(timestamp, _)| *timestamp);
+        if measurements.len() < 6 {
+            continue;
+        }
+        let (first_time, first) = measurements[0];
+        let (last_time, last) = measurements[measurements.len() - 1];
+        let growth = last.bytes.saturating_sub(first.bytes);
+        if last_time - first_time >= 300
+            && growth >= 64 * MIB
+            && measurements
+                .windows(2)
+                .all(|pair| pair[0].1.bytes <= pair[1].1.bytes)
+        {
+            lines.push(format!("Low confidence: PID {} ({}) gained {} MiB RSS over {} min across {} samples. Compare workload and caching before suspecting a leak.",
+                last.pid, host::safe(&last.name), growth / MIB, (last_time - first_time) / 60, measurements.len()));
+        }
+    }
+    lines
+}
+
+pub fn memory_diagnosis(state: &Path) -> Vec<String> {
+    let Some(boot) = read("/proc/sys/kernel/random/boot_id") else {
+        return vec!["RSS trends unavailable: no current boot ID.".into()];
+    };
+    let history = match host::history(state, "telemetry.jsonl") {
+        Ok(history) => history,
+        Err(error) => return vec![format!("RSS history unavailable: {error}")],
+    };
+    let samples = history
+        .iter()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect::<Vec<_>>();
+    let mut lines = vec![format!(
+        "Current boot RSS trends, top 12 processes per sample ({} retained samples visible to this report).",
+        samples.len()
+    )];
+    let evidence = growing_rss(&samples, &boot);
+    if evidence.is_empty() {
+        lines.push("No qualifying sustained RSS growth observed. Missing or sparse samples do not rule out a leak.".into());
+    } else {
+        lines.extend(evidence);
+    }
+    lines
 }
 
 pub fn report() -> Vec<String> {
@@ -166,9 +288,14 @@ fn append(lines: &mut Vec<String>, output: anyhow::Result<String>, max: usize) {
 
 pub fn diagnose(previous: bool) -> anyhow::Result<Vec<String>> {
     let boot = if previous { "-1" } else { "0" };
-    let entries = host::journal(&["--dmesg", "--boot", boot])?;
+    let entries = host::journal(&[
+        "--dmesg",
+        "--boot",
+        boot,
+        "--grep=(?i)out of memory|oom-kill:|nvrm: xid|nouveau|i915|i/o error|blocked for more than|throttl",
+    ])?;
     let mut lines = vec![format!(
-        "Boot {boot}: {} visible kernel records (up to 350; gaps possible).",
+        "Boot {boot}: {} visible candidate kernel records (up to 350 matches; gaps possible).",
         entries.len()
     )];
     for entry in &entries {
@@ -244,5 +371,25 @@ mod tests {
                 .contains("GPU")
         );
         assert!(classify("nouveau 0000:01:00.0: DRM initialized").is_none());
+    }
+
+    #[test]
+    fn requires_sustained_growth_and_does_not_merge_reused_process_ids() {
+        let mut samples = (0..6)
+            .map(|step| RssSample {
+                boot_id: Some("boot".into()),
+                timestamp_epoch: step * 60,
+                largest_rss_processes: vec![Rss {
+                    pid: 99,
+                    start_ticks: 5,
+                    name: "worker".into(),
+                    bytes: (100 + step * 16) * 1024 * 1024,
+                }],
+            })
+            .collect::<Vec<_>>();
+        assert!(growing_rss(&samples, "boot")[0].contains("80 MiB"));
+        samples[3].largest_rss_processes[0].start_ticks = 10;
+        assert!(growing_rss(&samples, "boot").is_empty());
+        assert!(growing_rss(&samples, "different boot").is_empty());
     }
 }

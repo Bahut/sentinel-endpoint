@@ -54,7 +54,11 @@ fn content(view: usize, state: &Path) -> Result<Vec<String>> {
         "Network" => network::report()?,
         "Processes" => health::processes(),
         "Health" => health::report(),
-        "Freeze diagnostics" => health::diagnose(true)?,
+        "Freeze diagnostics" => {
+            let mut lines = health::diagnose(true)?;
+            lines.extend(health::memory_diagnosis(state));
+            lines
+        }
         "Integrity" => integrity::check(state)?,
         "Settings" => {
             let allow = privacy::allowlist(state)?;

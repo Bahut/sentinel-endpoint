@@ -231,7 +231,13 @@ fn main() -> Result<()> {
                 _ => anyhow::bail!("explicit --confirm is required"),
             }
         }
-        Action::Diagnose { previous } => health::diagnose(previous)?,
+        Action::Diagnose { previous } => {
+            let mut lines = health::diagnose(previous)?;
+            if !previous {
+                lines.extend(health::memory_diagnosis(&host::state()?));
+            }
+            lines
+        }
     };
     println!("{}", lines.join("\n"));
     Ok(())

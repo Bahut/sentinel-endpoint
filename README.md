@@ -60,7 +60,9 @@ bash uninstall.sh
 systemctl --user daemon-reload
 ```
 
-Uninstall preserves local history and quarantine. Privileged collection, `clamonacc` on-access blocking, source isolation, RPM change correlation, leak inference and Tauri remain pending. Use `sentinel doctor` to check dependencies; the presence of a tool does not mean its corresponding protection is running.
+Recent RSS histories flag sustained growth in the largest processes as low-confidence evidence. A cache or normal workload can look like a leak, and a process outside the sampled top 12 is not covered.
+
+Uninstall preserves local history and quarantine. Privileged collection, `clamonacc` on-access blocking, source isolation, RPM change correlation and Tauri remain pending. Use `sentinel doctor` to check dependencies; the presence of a tool does not mean its corresponding protection is running.
 
 ## Verification
 
