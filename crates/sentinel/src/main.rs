@@ -1,5 +1,6 @@
 mod health;
 mod host;
+mod network;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -16,6 +17,7 @@ enum Action {
     Status,
     Health,
     Processes,
+    Network,
     Sample,
     Logs,
     Diagnose {
@@ -32,6 +34,7 @@ fn main() -> Result<()> {
         ],
         Action::Health => health::report(),
         Action::Processes => health::processes(),
+        Action::Network => network::report()?,
         Action::Sample => {
             host::record(&host::state()?, "telemetry.jsonl", health::snapshot())?;
             vec!["Recorded one local health sample.".into()]
