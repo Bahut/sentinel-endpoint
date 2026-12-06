@@ -1,5 +1,6 @@
 mod health;
 mod host;
+mod integrity;
 mod network;
 mod privacy;
 mod scan;
@@ -40,6 +41,10 @@ enum Action {
         #[command(subcommand)]
         action: Quarantine,
     },
+    Integrity {
+        #[command(subcommand)]
+        action: Integrity,
+    },
     Diagnose {
         #[arg(long)]
         previous: bool,
@@ -60,6 +65,12 @@ enum Quarantine {
         #[arg(long)]
         confirm: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum Integrity {
+    Baseline,
+    Check,
 }
 
 fn main() -> Result<()> {
@@ -85,6 +96,13 @@ fn main() -> Result<()> {
             vec!["Recorded one local health sample.".into()]
         }
         Action::Logs => host::history(&host::state()?, "events.jsonl")?,
+        Action::Integrity { action } => {
+            let state = host::state()?;
+            match action {
+                Integrity::Baseline => integrity::initialize(&state)?,
+                Integrity::Check => integrity::check(&state)?,
+            }
+        }
         Action::Scan {
             path,
             system,
