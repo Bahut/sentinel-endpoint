@@ -27,6 +27,11 @@ const ROOTS: &[&str] = &[
     "/etc/xdg/autostart",
     "/etc/pam.d",
     "/etc/ld.so.preload",
+    "/etc/profile",
+    "/etc/profile.d",
+    "/etc/bashrc",
+    "/etc/rc.d/rc.local",
+    "/etc/udev/rules.d",
 ];
 const MAX_FILE: u64 = 8 * 1024 * 1024;
 
@@ -119,6 +124,13 @@ fn roots() -> Vec<PathBuf> {
                 ".bashrc",
                 ".bash_profile",
                 ".bashrc_custom",
+                ".profile",
+                ".zshrc",
+                ".zprofile",
+                ".xprofile",
+                ".config/fish/config.fish",
+                ".config/environment.d",
+                ".config/hypr",
             ]
             .map(|path| home.join(path)),
         );

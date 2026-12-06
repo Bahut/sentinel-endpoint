@@ -231,6 +231,62 @@ pub fn record(state: &Path, prior: &mut BTreeSet<String>, persistence: &[String]
     Ok(())
 }
 
+/// Korelasi bukti; hasilnya selalu saran tinjauan, tidak pernah memicu tindakan otomatis.
+pub struct Correlation {
+    pub level: &'static str,
+    pub text: String,
+}
+
+/// `integrity_at`: waktu pemeriksaan integritas terakhir yang menemukan perbedaan.
+/// `signatures`: (epoch, sumber) untuk deteksi tanda tangan terkonfirmasi.
+fn correlate(
+    findings: &[Finding],
+    integrity_at: Option<u64>,
+    signatures: &[(u64, String)],
+) -> Vec<Correlation> {
+    let drift = findings.iter().any(|f| f.key.starts_with("integrity:"));
+    let mut out = Vec::new();
+    for finding in findings
+        .iter()
+        .filter(|f| f.key.starts_with("ssh:") && !f.key.starts_with("ssh-failures:"))
+    {
+        let mut parts = finding.key.splitn(3, ':').skip(1);
+        let (Some(peer), Some(time)) = (
+            parts.next(),
+            parts.next().and_then(|t| t.parse::<u64>().ok()),
+        ) else {
+            continue;
+        };
+        let accepted = time / 1_000_000;
+        if drift && integrity_at.is_some_and(|at| (accepted..=accepted + 1800).contains(&at)) {
+            out.push(Correlation { level: "suspicious", text: format!(
+                "Perbedaan baseline persistensi terdeteksi dalam 30 menit setelah login SSH dari {peer} (epoch {accepted}). Korelasi waktu bukan bukti sebab-akibat; periksa apakah keduanya Anda lakukan.") });
+        }
+    }
+    if drift && let Some(at) = integrity_at {
+        for (when, source) in signatures
+            .iter()
+            .filter(|(when, _)| when.abs_diff(at) <= 3600)
+        {
+            out.push(Correlation { level: "suspicious", text: format!(
+                "Tanda tangan antivirus terkonfirmasi ({source}, epoch {when}) berdekatan dalam 1 jam dengan perbedaan baseline persistensi. Periksa apakah berkas tersebut memengaruhi entri persistensi.") });
+        }
+    }
+    for finding in findings
+        .iter()
+        .filter(|f| f.key.starts_with("peer:") && f.key.ends_with(')') && !f.key.ends_with("None"))
+    {
+        out.push(Correlation {
+            level: "suspicious",
+            text: format!(
+                "Proses dari lokasi sementara/dihapus berhubungan dengan peer daftar pantau: {}",
+                finding.detail
+            ),
+        });
+    }
+    out
+}
+
 pub fn report(state: &Path) -> Result<Vec<String>> {
     let history = host::history_raw(state, "events.jsonl")?;
     let events = history
@@ -247,6 +303,43 @@ pub fn report(state: &Path) -> Result<Vec<String>> {
         .filter_map(|line| line.as_str().map(str::to_owned))
         .collect::<Vec<_>>();
     let (findings, mut lines) = current(state, &persistence);
+    let integrity_at = events
+        .iter()
+        .rev()
+        .find(|r| {
+            r["category"] == "integrity_check"
+                && r["evidence"].as_array().is_some_and(|e| !e.is_empty())
+        })
+        .and_then(|r| r["timestamp_epoch"].as_u64());
+    let signatures = events
+        .iter()
+        .filter(|r| r["category"] == "antivirus_signature" && r["quarantine_copy"].is_string())
+        .filter_map(|r| {
+            Some((
+                r["timestamp_epoch"]
+                    .as_u64()
+                    .or(r["evidence"]["timestamp_epoch"].as_u64())?,
+                host::safe(r["evidence"]["source_display"].as_str().unwrap_or("?")),
+            ))
+        })
+        .collect::<Vec<_>>();
+    if !events.iter().any(|r| r["category"] == "integrity_check") {
+        lines.push("Baseline persistensi belum dibuat atau belum dibandingkan: perubahan persistensi tidak terpantau. Jalankan `sentinel integrity baseline` setelah meninjau sistem.".into());
+    }
+    let correlated = correlate(&findings, integrity_at, &signatures);
+    lines.push("== Terkonfirmasi (tanda tangan antivirus; salinan karantina tersimpan) ==".into());
+    let confirmed = signatures.len();
+    lines.push(format!("{confirmed} deteksi tanda tangan terkonfirmasi dalam riwayat terbaca; heuristik/PUA/allowlist tidak dihitung."));
+    lines.push("== Berkorelasi (mencurigakan, perlu tinjauan; bukan bukti kompromi) ==".into());
+    if correlated.is_empty() {
+        lines.push("Tidak ada korelasi lintas sumber saat ini.".into());
+    }
+    lines.extend(
+        correlated
+            .iter()
+            .map(|c| format!("[{}] {}", c.level, host::safe(&c.text))),
+    );
+    lines.push("== Sinyal tunggal ==".into());
     if !persistence.is_empty() {
         lines.push("Persistence findings use the last recorded integrity comparison.".into());
     }
@@ -285,6 +378,27 @@ pub fn report(state: &Path) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn correlates_persistence_drift_only_after_the_ssh_login_and_within_the_window() {
+        let ssh = finding(
+            "ssh:203.0.113.9:1000000000000000".into(),
+            "observed",
+            "login".into(),
+        );
+        let drift = finding(
+            "integrity:changed | /home/u/.bashrc".into(),
+            "suspicious",
+            "d".into(),
+        );
+        let list = [ssh, drift];
+        assert_eq!(correlate(&list, Some(1_000_000_000 + 600), &[]).len(), 1);
+        assert!(correlate(&list, Some(1_000_000_000 - 5), &[]).is_empty());
+        assert!(correlate(&list, Some(1_000_000_000 + 4000), &[]).is_empty());
+        assert!(correlate(&list[..1], Some(1_000_000_000 + 60), &[]).is_empty());
+        let sig = [(1_000_000_100, "/tmp/x".to_string())];
+        assert_eq!(correlate(&list[1..], Some(1_000_000_200), &sig).len(), 1);
+    }
 
     #[test]
     fn correlates_same_peer_and_time_without_confusing_other_peers() {
