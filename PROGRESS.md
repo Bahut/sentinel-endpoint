@@ -7,6 +7,7 @@ Direktori proyek: `~/sentinel`. Rustup stable tersedia di `~/.cargo/bin`.
 - Host: Fedora 44, Hyprland 0.56.2/Wayland, Node 22.23.1, Rust 1.100.1. WebKitGTK 4.1 runtime ada; header pengembangan GTK/WebKitGTK belum terpasang. Belum ada perubahan layanan terpasang.
 - Backend v0.4.0 kini dapat dipakai bersama oleh CLI dan GUI sebagai library Rust. Model baca membedakan kolektor putus, dukungan sensor, dan pengukuran yang hilang. Fixture model desktop, Clippy dan tes workspace lulus.
 - Aksi backend memakai scanner, vault, dan daftar tepercaya yang sama. Pemindaian desktop melepas kunci antarberkas; ekspor memfilter log terbaru dan menolak penimpaan. Tes fixture izin path/ekspor/daftar tepercaya, 40 tes unit, tes loopback, dan tiga integrasi antivirus host lulus.
+- Frontend React/TypeScript, Tailwind, Lucide dan uPlot menyediakan sembilan halaman. Tiga tes Playwright pada build produksi frontend lulus, termasuk viewport 360 px, status tanpa IPC, data sensor kosong, serta kontrak aksi. `npm audit` tidak menemukan advisory; 193 tanda tangan registry terverifikasi. Fixture Playwright tidak digunakan oleh aplikasi produksi.
 
 ## Rilis v0.4.0 — Advanced System Diagnostics and Reliability
 
