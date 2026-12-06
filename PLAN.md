@@ -35,3 +35,10 @@ Use one Rust workspace with independently tested modules. Privileged actions req
 1. Pisahkan build desktop Tauri 2 dari build kolektor. GUI memakai modul Rust yang sama dan membaca state v0.4.0 tanpa menjalankan atau menghentikan layanan.
 2. Model baca terstruktur untuk sembilan halaman; gunakan log dan telemetri yang ada. IPC lokal, tanpa shell, tanpa konten remote. Pilih jalur tulis melalui dialog native dan konfirmasi tindakan sensitif di sisi Rust; otorisasi firewall tetap pada polkit.
 3. Uji frontend, IPC dan aplikasi produksi di Hyprland; ukur CPU/RAM secara langsung. Peluncur desktop terpisah dari layanan. Instalasi dependensi sistem, deployment, dan tag menunggu persetujuan serta hasil verifikasi.
+
+## 0.6 — Expanded Endpoint Protection and Privacy Monitoring
+
+1. `monitor.conf` dinamis, pemindaian cepat sadar sumber daya, root tambahan hanya menyalin ke karantina.
+2. Atribusi dengan keyakinan, indikator remote desktop/perekam layar sebagai metadata; respons tetap lewat mekanisme yang ada dan konfirmasi.
+3. Korelasi insiden dan baseline persistensi; klasifikasi terkonfirmasi vs mencurigakan.
+4. Verifikasi GUI/perangkat keras (USB, kamera, mikrofon, SMART, iGPU) dan dokumen portabilitas; Windows tidak diimplementasikan.

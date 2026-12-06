@@ -93,6 +93,36 @@ sudo rm /etc/systemd/system/sentinel-system.{service,timer} /usr/local/libexec/s
 ```
 Unit: DynamicUser, tanpa capability, PrivateNetwork, CPUQuota 25%, MemoryMax 192M, LimitFSIZE 8M, W^X. `systemd-analyze security` memberi skor 1,6 (OK).
 
+## Cakupan perlindungan diperluas (0.6)
+
+`sentinel config` mengelola `monitor.conf` (mode 0600) tanpa restart layanan; kolektor memuat ulang dalam ≤15 detik.
+
+```bash
+sentinel config                       # tampilkan konfigurasi
+sentinel config watch Documents       # atau Desktop, atau jalur absolut milik Anda
+sentinel config watch --remove Documents
+sentinel config exclude "$HOME/Documents/cache"
+sentinel config quick 6               # pemindaian cepat tiap 6 jam, atau: off
+```
+
+- Direktori tambahan hanya **diamati dan dipindai** (tingkat atas, non-rekursif); deteksi disimpan sebagai salinan karantina dan berkas asli **tidak dipindahkan atau dihapus**. Isolasi otomatis tetap hanya untuk `--isolate-dir` pada unit layanan.
+- Direktori sistem (`/`, `/etc`, `/usr`, `/var`, `/proc`, `/sys`, `/dev`, `/run` kecuali `/run/media/$USER`, dll.), symlink, dan direktori state SENTINEL ditolak.
+- Pemindaian cepat memasukkan berkas yang berubah dalam 7 hari (kedalaman ≤3, maks. 64) ke antrean yang sama dengan pemindaian event, sehingga deduplikasi dan batas laju berlaku. Hanya berjalan saat beban < 0,6 per CPU, PSI CPU < 20%, dan daya AC atau baterai ≥ 40%; bila tidak, dicoba lagi 10 menit kemudian. Pemindaian penuh manual tersedia di GUI ("Pindai penuh home", hanya salinan karantina) atau lewat `sentinel scan`.
+- Heartbeat melaporkan root yang benar-benar dipantau, pengecualian aktif, peringatan konfigurasi, dan status pemindaian cepat; GUI menampilkannya di halaman Antivirus.
+- Media lepas di `/run/media/$USER` dipantau otomatis (diverifikasi dengan flash drive USB fisik).
+
+### Privasi dan insiden
+
+Pengamatan privasi kini memuat **keyakinan atribusi** (high: deskriptor kernel dengan PID dan executable; medium: tautan PipeWire; low: perantara portal/PipeWire atau PID tak terlihat) dan nama proses. Indikator tambahan, semuanya hanya metadata dan **bukan bukti perekaman**: perangkat lunak remote desktop dikenal (nama proses), listener pada port remote desktop selain loopback, koneksi ESTAB dari peer non-loopback pada port tersebut (`possible active remote session`), dan perekam layar dikenal. Sesi portal RemoteDesktop/ScreenCast di luar graf PipeWire tidak dapat diamati. Tindakan hentikan proses tetap hanya untuk proses dengan akses perangkat langsung yang terverifikasi dan memerlukan konfirmasi; tidak ada pemantauan administratif yang dimatikan.
+
+`sentinel incidents` memisahkan **terkonfirmasi** (tanda tangan antivirus), **berkorelasi** (mis. perbedaan persistensi ≤30 menit setelah login SSH, atau tanda tangan berdekatan dengan perbedaan persistensi) dan **sinyal tunggal**. Korelasi adalah saran tinjauan, tidak pernah memicu tindakan otomatis. Deteksi persistensi memerlukan baseline: jalankan `sentinel integrity baseline` setelah meninjau sistem (mencakup `/etc`, unit systemd, cron, autostart, rc shell, `~/.config/hypr`, `~/.ssh`).
+
+### Kesehatan SSD dan GPU
+
+SMART NVMe dibaca dari `udisks2` (properti tersimpan; tidak memicu pembaruan dan tanpa hak istimewa): peringatan kritis, jam hidup, suhu controller, hasil self-test. Peringatan kritis menjadi bukti langsung pada laporan diagnosis. Log error dan persentase keausan tidak tersedia. Untuk GPU, iGPU Intel (i915) dilaporkan dari frekuensi aktual dan residensi RC6 (utilisasi perkiraan); dGPU nouveau tidak menyediakan utilisasi, VRAM, atau suhu.
+
+Rencana portabilitas (Windows, mode penilaian risiko read-only): [docs/PORTABILITY.md](docs/PORTABILITY.md).
+
 ## Verification
 
 ```bash

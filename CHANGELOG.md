@@ -1,5 +1,14 @@
 # Riwayat perubahan
 
+## 0.6.0 — Expanded Endpoint Protection and Privacy Monitoring
+
+- `monitor.conf` dan `sentinel config`: direktori tambahan (Documents, Desktop, pilihan pengguna), pengecualian, pemindaian cepat terjadwal yang sadar sumber daya; tanpa isolasi otomatis pada root tambahan. Heartbeat dan GUI menampilkan cakupan nyata.
+- Privasi: keyakinan atribusi, nama proses, indikator remote desktop dan perekam layar (metadata saja).
+- Insiden: klasifikasi terkonfirmasi/berkorelasi/sinyal tunggal, korelasi SSH/tanda tangan/persistensi, jalur persistensi diperluas.
+- Diagnostik: SMART NVMe read-only via udisks2 dan telemetri iGPU Intel.
+- GUI: kelola cakupan, pemindaian penuh home, tampilan keyakinan, SMART dan iGPU; argumen IPC varian tanpa data kini ditolak bila ada field tambahan.
+- Dokumen arsitektur portabilitas (`docs/PORTABILITY.md`); tidak ada kode Windows.
+
 ## 0.5.0 — Modern Desktop GUI
 
 - Aplikasi desktop Tauri 2 (React, TypeScript, Tailwind, uPlot) dengan sembilan halaman memakai backend Rust yang sama; tanpa mesin pemindai atau pemantau baru.
