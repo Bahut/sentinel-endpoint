@@ -178,12 +178,14 @@ fn main() -> Result<()> {
         }
         Action::Sample { boot_report, emit } => {
             let state = host::state()?;
-            host::record(&state, "telemetry.jsonl", health::snapshot())?;
+            let sample = health::snapshot();
+            let diagnostic_line = emit.then(|| health::compact_line(sample.clone()));
+            host::record(&state, "telemetry.jsonl", sample)?;
+            if let Some(line) = diagnostic_line {
+                println!("{line}");
+            }
             if boot_report {
                 health::record_previous_boot(&state)?;
-            }
-            if emit {
-                println!("{}", health::compact_line());
             }
             vec!["Recorded one local health sample.".into()]
         }

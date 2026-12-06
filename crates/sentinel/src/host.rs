@@ -45,9 +45,14 @@ pub fn open_at(dir: i32, path: &Path, flags: i32, mode: u32) -> io::Result<fs::F
 /// Setara RESOLVE_NO_SYMLINKS: setiap komponen dibuka dengan O_NOFOLLOW; ".." ditolak.
 fn open_nofollow_walk(dir: i32, path: &Path, flags: i32, mode: u32) -> io::Result<fs::File> {
     use std::path::Component;
+    if path.as_os_str().is_empty() {
+        return Err(io::Error::from_raw_os_error(libc::ENOENT));
+    }
     let parts: Vec<_> = path.components().collect();
     let mut current = if path.is_absolute() {
         fs::File::open("/")?
+    } else if dir == libc::AT_FDCWD {
+        fs::File::open(".")?
     } else {
         let fd = unsafe { libc::fcntl(dir, libc::F_DUPFD_CLOEXEC, 0) };
         if fd < 0 {
@@ -63,9 +68,6 @@ fn open_nofollow_walk(dir: i32, path: &Path, flags: i32, mode: u32) -> io::Resul
             _ => Some(Err(io::Error::from_raw_os_error(libc::EXDEV))),
         })
         .collect::<io::Result<_>>()?;
-    let Some((last, parents)) = names.split_last() else {
-        return Ok(current);
-    };
     let step = |from: &fs::File, name: &std::ffi::OsStr, f: i32, m: u32| -> io::Result<fs::File> {
         let c = CString::new(name.as_encoded_bytes())?;
         let fd = unsafe {
@@ -81,10 +83,21 @@ fn open_nofollow_walk(dir: i32, path: &Path, flags: i32, mode: u32) -> io::Resul
         }
         Ok(unsafe { fs::File::from_raw_fd(fd) })
     };
+    let (last, parents) = names
+        .split_last()
+        .map_or((std::ffi::OsStr::new("."), &[][..]), |(last, parents)| {
+            (*last, parents)
+        });
     for name in parents {
         current = step(&current, name, libc::O_PATH | libc::O_DIRECTORY, 0)?;
     }
-    let file = step(&current, last, flags, mode)?;
+    let directory = path.as_os_str().as_encoded_bytes().ends_with(b"/");
+    let file = step(
+        &current,
+        last,
+        flags | if directory { libc::O_DIRECTORY } else { 0 },
+        mode,
+    )?;
     // O_PATH|O_NOFOLLOW membuka symlink itu sendiri; tolak seperti RESOLVE_NO_SYMLINKS.
     if file.metadata()?.file_type().is_symlink() && flags & libc::O_PATH != 0 {
         return Err(io::Error::from_raw_os_error(libc::ELOOP));
@@ -302,9 +315,13 @@ pub fn history_raw(state: &Path, file: &str) -> Result<Vec<String>> {
 
 /// Baris terakhir dari segmen sekarang dan sebelumnya (maksimal `limit`).
 pub fn history_tail(state: &Path, file: &str, limit: usize) -> Result<Vec<String>> {
+    let limit = limit.min(4096);
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
     let gate = private_file(&state.join(format!("{file}.lock")))?;
     lock(&gate, false)?;
-    let mut lines = std::collections::VecDeque::with_capacity(limit.min(4096));
+    let mut lines = std::collections::VecDeque::with_capacity(limit);
     let path = state.join(file);
     let previous = if file == "events.jsonl" {
         fs::read_dir(state.join("events-archive"))
@@ -328,11 +345,14 @@ pub fn history_tail(state: &Path, file: &str, limit: usize) -> Result<Vec<String
         path,
     ] {
         if segment.try_exists()? {
-            for line in BufReader::new(private_file(&segment)?.take(2 * 1024 * 1024)).lines() {
+            for line in BufReader::new(private_file(&segment)?.take(2 * 1024 * 1024)).split(b'\n') {
+                let Ok(line) = String::from_utf8(line?) else {
+                    continue;
+                };
                 if lines.len() >= limit {
                     lines.pop_front();
                 }
-                lines.push_back(line?);
+                lines.push_back(line);
             }
         }
     }

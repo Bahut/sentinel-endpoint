@@ -214,8 +214,7 @@ pub fn disk_stats(text: &str) -> Value {
 }
 
 /// Satu baris JSON ringkas untuk jurnal; daftar RSS dipangkas agar tetap kecil.
-pub fn compact_line() -> String {
-    let mut sample = snapshot();
+pub fn compact_line(mut sample: Value) -> String {
     if let Some(list) = sample["largest_rss_processes"].as_array_mut() {
         list.truncate(5);
     }
