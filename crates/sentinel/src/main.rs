@@ -24,7 +24,10 @@ enum Action {
     Dashboard,
     Health,
     Processes,
-    Network,
+    Network {
+        #[command(subcommand)]
+        action: Option<Network>,
+    },
     Privacy {
         #[arg(long)]
         watch: bool,
@@ -85,6 +88,19 @@ enum Integrity {
     Check,
 }
 
+#[derive(Subcommand)]
+enum Network {
+    Block {
+        ip: std::net::IpAddr,
+        #[arg(long)]
+        zone: String,
+        #[arg(long, default_value_t = 900)]
+        seconds: u32,
+        #[arg(long)]
+        confirm: bool,
+    },
+}
+
 fn main() -> Result<()> {
     let lines = match Cli::parse().command {
         Action::Status => status(),
@@ -92,7 +108,21 @@ fn main() -> Result<()> {
         Action::Dashboard => return dashboard::run(host::state()?),
         Action::Health => health::report(),
         Action::Processes => health::processes(),
-        Action::Network => network::report()?,
+        Action::Network { action: None } => network::report()?,
+        Action::Network {
+            action: Some(action),
+        } => {
+            let (ip, zone, seconds) = match action {
+                Network::Block {
+                    ip,
+                    zone,
+                    seconds,
+                    confirm: true,
+                } => (ip, zone, seconds),
+                _ => anyhow::bail!("explicit --confirm is required for a firewall change"),
+            };
+            vec![network::firewall(&host::state()?, ip, &zone, seconds)?]
+        }
         Action::Privacy { watch: false } => privacy::report(&host::state()?)?,
         Action::Privacy { watch: true } => {
             let state = host::state()?;

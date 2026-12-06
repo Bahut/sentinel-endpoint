@@ -38,6 +38,8 @@ Non-heuristic ClamAV hits save a private non-executable copy plus SHA-256 and de
 
 The session collector samples privacy every 15 seconds and health once per minute. It monitors top-level changes in `~/Downloads` (or `--watch <absolute-directory>`) and detected desktop mount directories under `/run/media/$USER` and `/media/$USER`. It does not backfill pre-existing files. Scans are serialized and rate-limited; queue overflow or restricted permissions can lose coverage. Prefer clamd for sustained work. Raw socket traffic, media contents, process arguments and credentials are not collected. PipeWire application attribution can point to a proxy, and Wayland capture outside the visible graph can go unobserved. SSH evidence is limited to the visible journal. The previously booted kernel's visible journal window is limited to 350 records.
 
+`sentinel network block <IP> --zone <zone> --seconds <30–3600> --confirm` requests a temporary inbound source-IP block through firewalld's own authorization. The runtime rule expires automatically. No firewall change is triggered by a detection.
+
 State lives in `$XDG_STATE_HOME/sentinel` or `~/.local/state/sentinel`. Each JSONL stream keeps its current and previous segment, about 1 MiB per segment. Quarantine is capped by sample size and does not age out automatically. [Trusted-app settings](deploy/trusted-apps.example.txt) are opt-in. State belongs to the desktop user; it cannot provide tamper-proof audit history against another process running as that user.
 
 ## Optional user service
@@ -56,7 +58,7 @@ bash uninstall.sh
 systemctl --user daemon-reload
 ```
 
-Uninstall preserves local history and quarantine. Privileged collection, `clamonacc` on-access blocking, source isolation, firewall actions, process termination, RPM change correlation, leak inference and Tauri remain pending. Use `sentinel doctor` to check dependencies; the presence of a tool does not mean its corresponding protection is running.
+Uninstall preserves local history and quarantine. Privileged collection, `clamonacc` on-access blocking, source isolation, process termination, RPM change correlation, leak inference and Tauri remain pending. Use `sentinel doctor` to check dependencies; the presence of a tool does not mean its corresponding protection is running.
 
 ## Verification
 
