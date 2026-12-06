@@ -2,6 +2,29 @@
 
 Direktori proyek: `~/sentinel`. Rustup stable tersedia di `~/.cargo/bin`.
 
+## Checkpoint 0.4 (dihentikan atas permintaan pengguna untuk shutdown perangkat)
+
+**Status:** v0.4.0 BELUM di-deploy dan BELUM di-tag. Terpasang di host: layanan pengguna v0.3.0 (`sentinel.service`, aktif, enabled), timer sistem `sentinel-system.timer` (aktif, enabled; biner `/usr/local/libexec/sentinel` = build 0.4-dev), ClamAV/clamd/clamonacc/FreshClam. layanan antivirus dan firewall host tetap aktif.
+
+**Selesai dan terverifikasi (di-commit):**
+- Pemulihan layanan 15,3 s vs 27 s: diukur ulang 15,46 s; angka 27 s adalah artefak skrip uji.
+- `diagnosis.rs`, `sentinel report [--previous]`, tab Performance, `performance_incident`, batas penyimpanan telemetri (36 tes unit lulus).
+- Timer diagnostik sistem terpasang dan berjalan: 4 sampel `SENTINEL_TELEMETRY` di jurnal dalam 5 menit; laporan memakai sampel timer. `systemd-analyze security` 1,6 OK; CPUQuota 25%, MemoryMax 192M, LimitFSIZE 8M, W^X.
+- Akar masalah ENOSYS: `DynamicUser` memaksa `RestrictSUIDSGID=yes`, systemd lalu memblokir `openat2`. Diperbaiki dengan fallback `openat(O_NOFOLLOW)` per komponen di `host::open_at` (ada tes kebijakan symlink).
+- fmt, Clippy, tes workspace, 2 uji integrasi antivirus host (EICAR/clamd), dan `cargo-audit` (134 dependensi, 0 temuan) lulus pada commit terakhir.
+- Uji akses audio sintetis (tanpa merekam): tercatat.
+
+**Hasil parsial uji stabilitas (10 dari 20 interval yang direncanakan, tidak lengkap):** 600 s, RSS 5.696 → 5.776 KiB, 7 FD konstan, CPU kumulatif 461 → 3.799 ms (≈0,6% satu inti termasuk 4 scan file 1 MiB), 0 restart. Skrip gagal saat mencetak ringkasan (bug format di skrip uji, bukan di SENTINEL), jadi ringkasan collector-status dan ukuran state tidak tercatat. Uji jam-an dan startup setelah reboot **belum dilakukan**.
+
+**Belum dilakukan / tertunda:** deploy dan tag v0.4.0 (butuh persetujuan), uji reboot (butuh persetujuan), USB fisik, screen share Wayland nyata, soak berjam-jam, benchmark ulang stack penuh untuk 0.4.
+
+**Pemulihan sesi berikutnya:**
+1. `cd ~/sentinel && git status && git log --oneline -5` (HEAD harus memuat "fall back to per-component O_NOFOLLOW"; tree bersih kecuali PROGRESS.md bila belum di-commit).
+2. `sentinel status` dan `systemctl list-timers sentinel-system.timer` untuk memastikan perlindungan dan timer aktif setelah boot. Ini sekaligus bukti startup setelah reboot (catat hasilnya).
+3. `sentinel report --previous` menganalisis shutdown malam ini (shutdown teratur seharusnya terdeteksi).
+4. Jalankan fmt/Clippy/tes, ulang soak, minta persetujuan, deploy dengan cadangan `~/.local/lib/sentinel/rollback-0.3.0/` (sudah ada; rollback-0.2.0 juga), lalu tag `v0.4.0`.
+5. Biner sistem di `/usr/local/libexec/sentinel` perlu diperbarui lewat sudo bila kode berubah; rollback timer: `sudo systemctl disable --now sentinel-system.timer` lalu hapus unit dan biner.
+
 ## 0.4 — Advanced System Diagnostics and Reliability (dalam pengerjaan)
 
 - **Pemulihan layanan 15,3 s vs 27 s:** diukur ulang dua kali pada layanan terpasang: PID baru muncul pada 15,46–15,47 s dan status siap pada 15,54 s, sesuai `RestartSec=15s`. Angka 27 s sebelumnya adalah artefak skrip uji (menyertakan `sleep 12` setelah PID baru), bukan regresi.
