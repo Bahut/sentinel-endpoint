@@ -1,0 +1,26 @@
+[Unit]
+Description=SENTINEL read-only system diagnostics sample
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+SupplementaryGroups=systemd-journal
+StateDirectory=sentinel-system
+StateDirectoryMode=0700
+Environment=XDG_STATE_HOME=/var/lib/sentinel-system
+ExecStart=/usr/local/libexec/sentinel sample --boot-report
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+Nice=10
+MemoryMax=192M
+TasksMax=12
+TimeoutStartSec=20s

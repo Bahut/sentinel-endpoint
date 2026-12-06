@@ -62,9 +62,11 @@ bash uninstall.sh
 systemctl --user daemon-reload
 ```
 
+Optional system deployment: `deploy/sentinel-system.service` and `.timer` are separate read-only diagnostics units. An administrator must install the release binary as a root-owned, non-user-writable `/usr/local/libexec/sentinel` and install/enable the system units separately. The system sampler uses a dynamic user with journal read access, no Linux capabilities, and separate private state at `/var/lib/sentinel-system/sentinel`. It offers no privileged IPC and does not scan the desktop or change system settings. These units are not enabled by `install.sh`.
+
 Recent RSS histories flag sustained growth in the largest processes as low-confidence evidence. A cache or normal workload can look like a leak, and a process outside the sampled top 12 is not covered.
 
-Uninstall preserves local history and quarantine. Privileged collection, `clamonacc` on-access blocking, source isolation, RPM change correlation and Tauri remain pending. Use `sentinel doctor` to check dependencies; the presence of a tool does not mean its corresponding protection is running.
+Uninstall preserves local history and quarantine. Privileged on-access blocking, source isolation, RPM change correlation and Tauri remain pending. Use `sentinel doctor` to check dependencies; the presence of a tool does not mean its corresponding protection is running.
 
 ## Verification
 

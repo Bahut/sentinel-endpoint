@@ -41,21 +41,8 @@ pub fn run(
     let mut prior_privacy = BTreeSet::new();
     let mut pending = BTreeMap::new();
     let mut last_scan = Instant::now();
-    if let Ok(report) = health::diagnose(true) {
-        let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
-        let marker = state.join("last-boot");
-        if std::fs::read_to_string(&marker).ok().as_deref() != Some(&boot) {
-            host::record(
-                state,
-                "events.jsonl",
-                serde_json::json!({
-                    "category": "previous_boot_report", "timestamp_epoch": host::now(), "evidence": report,
-                }),
-            )?;
-            let mut temporary = tempfile::NamedTempFile::new_in(state)?;
-            std::io::Write::write_all(&mut temporary, boot.as_bytes())?;
-            temporary.persist(&marker)?;
-        }
+    if let Err(error) = health::record_previous_boot(state) {
+        eprintln!("Previous boot report: {error:#}");
     }
     while !stop.load(Ordering::Relaxed) {
         if dropped.swap(false, Ordering::Relaxed) {

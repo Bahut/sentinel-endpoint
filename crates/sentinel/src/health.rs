@@ -3,6 +3,36 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::Path};
 
+pub fn record_previous_boot(state: &Path) -> anyhow::Result<()> {
+    use std::io::{Read, Write};
+    let gate = host::private_file(&state.join("boot-report.lock"))?;
+    host::lock(&gate, false)?;
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+    let marker = state.join("last-boot");
+    if marker.try_exists()? {
+        let mut previous = String::new();
+        host::private_file(&marker)?
+            .take(128)
+            .read_to_string(&mut previous)?;
+        if previous == boot {
+            return Ok(());
+        }
+    }
+    let report = diagnose(true)
+        .unwrap_or_else(|error| vec![format!("Previous boot evidence unavailable: {error}")]);
+    host::record(
+        state,
+        "events.jsonl",
+        json!({
+            "category": "previous_boot_report", "timestamp_epoch": host::now(), "evidence": report,
+        }),
+    )?;
+    let mut temporary = tempfile::NamedTempFile::new_in(state)?;
+    temporary.write_all(boot.as_bytes())?;
+    temporary.persist(&marker)?;
+    Ok(())
+}
+
 fn read(path: impl AsRef<Path>) -> Option<String> {
     fs::read_to_string(path)
         .ok()

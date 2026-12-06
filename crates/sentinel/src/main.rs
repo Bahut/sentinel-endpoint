@@ -39,7 +39,10 @@ enum Action {
         #[arg(long)]
         confirm: bool,
     },
-    Sample,
+    Sample {
+        #[arg(long)]
+        boot_report: bool,
+    },
     Logs,
     Monitor {
         #[arg(long)]
@@ -147,8 +150,12 @@ fn main() -> Result<()> {
         Action::PrivacyStop { .. } => {
             anyhow::bail!("explicit --confirm is required to send SIGTERM")
         }
-        Action::Sample => {
-            host::record(&host::state()?, "telemetry.jsonl", health::snapshot())?;
+        Action::Sample { boot_report } => {
+            let state = host::state()?;
+            host::record(&state, "telemetry.jsonl", health::snapshot())?;
+            if boot_report {
+                health::record_previous_boot(&state)?;
+            }
             vec!["Recorded one local health sample.".into()]
         }
         Action::Logs => host::history(&host::state()?, "events.jsonl")?,
