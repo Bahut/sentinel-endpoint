@@ -89,10 +89,10 @@ export function Antivirus({ data, busy, progress, result, start, action }: {
   </>;
 }
 
-function PathList({ paths, remove, busy, empty }: { paths: string[]; remove: (path: string) => void; busy: boolean; empty: string }) {
+function PathList({ paths, remove, busy, empty, removable }: { paths: string[]; remove: (path: string) => void; busy: boolean; empty: string; removable?: Set<string> }) {
   if (!paths.length) return <Empty>{empty}</Empty>;
   return <ul className="data-list">{paths.map(path => <li key={path}><code>{path}</code>
-    <button disabled={busy} onClick={() => remove(path)}>Hapus</button></li>)}</ul>;
+    {removable && !removable.has(path) ? <span className="muted">dari layanan/media</span> : <button disabled={busy} onClick={() => remove(path)}>Hapus</button>}</li>)}</ul>;
 }
 
 function MonitorPanel({ protection, monitor, action, busy }: {
@@ -109,7 +109,7 @@ function MonitorPanel({ protection, monitor, action, busy }: {
       <button disabled={busy} onClick={() => action({ kind: "exclude_pick" })}>Kecualikan jalur…</button>
     </div>
     <h3 className="muted">Aktif dipantau{beat ? "" : " (kolektor tidak terhubung)"}</h3>
-    <PathList paths={beat?.roots ?? []} remove={path => action({ kind: "watch_remove", path })} busy={busy || !monitor.watch.length}
+    <PathList paths={beat?.roots ?? []} remove={path => action({ kind: "watch_remove", path })} busy={busy} removable={new Set(monitor.watch)}
       empty="Tidak ada direktori terdaftar pada heartbeat." />
     {pending.length > 0 && <p className="notice warning">Menunggu dimuat kolektor (≤15 detik) atau gagal dibuka: {pending.join(", ")}</p>}
     <h3 className="muted">Pengecualian</h3>
@@ -130,7 +130,7 @@ function MonitorPanel({ protection, monitor, action, busy }: {
 }
 
 export function PerformancePage({ data }: { data: Performance }) {
-  const { points, battery, ac_online, gpu_runtime, rss, source, limitation } = data;
+  const { points, battery, ac_online, gpu_runtime, rss, source, limitation, smart, smart_error } = data;
   const last = points.at(-1);
   const temp = (c: number | null | undefined) => c == null ? unavailable : `${c.toFixed(1)} °C`;
   return <>
@@ -152,9 +152,20 @@ export function PerformancePage({ data }: { data: Performance }) {
           <div><span>Baterai</span><strong>{battery?.capacity == null ? unavailable : `${battery.capacity}% · ${battery.status ?? unavailable}`}</strong></div>
           <div><span>Kapasitas vs desain</span><strong>{battery?.health == null ? unavailable : `${battery.health}%`}</strong></div>
           <div><span>Daya AC</span><strong>{ac_online === null ? unavailable : ac_online ? "Terhubung" : "Tidak terhubung"}</strong></div>
-          <div><span>GPU runtime</span><strong>{gpu_runtime ?? unavailable}</strong></div>
+          <div><span>GPU runtime (dGPU)</span><strong>{gpu_runtime ?? unavailable}</strong></div>
+          <div><span>iGPU Intel aktif</span><strong>{last?.gpu_busy == null ? unavailable : `${last.gpu_busy.toFixed(1)}%${last.gpu_mhz == null ? "" : ` · ${last.gpu_mhz} MHz`}`}</strong></div>
         </div>
-        <p className="panel-note">Runtime GPU tidak menunjukkan utilisasi, VRAM, atau suhu. Suhu NVMe tidak menggantikan SMART.</p>
+        <p className="panel-note">dGPU nouveau tidak menyediakan utilisasi, VRAM, atau suhu. Utilisasi iGPU diturunkan dari residensi RC6 sysfs (perkiraan).</p>
+      </Section>
+      <Section title="Kesehatan SSD (SMART NVMe)" detail="Via udisks2, hanya data tersimpan; tidak memicu pembaruan">
+        {smart_error ? <p className="notice warning">{smart_error}</p> : smart.map(d => <div className="facts" key={d.drive}>
+          <div><span>Peringatan kritis</span><strong className={d.critical_warning.length ? "critical" : "good"}>{d.critical_warning.length ? d.critical_warning.join(", ") : "Tidak ada"}</strong></div>
+          <div><span>Jam hidup</span><strong>{d.power_on_hours}</strong></div>
+          <div><span>Suhu controller</span><strong>{d.temperature_c} °C</strong></div>
+          <div><span>Self-test terakhir</span><strong>{d.selftest}</strong></div>
+          <div><span>Diperbarui</span><strong>{timestamp(d.updated)}</strong></div>
+        </div>)}
+        <p className="panel-note">Ringkasan controller saja: tanpa persentase keausan atau log error.</p>
       </Section>
       <Section title="Proses terbesar" detail="RSS pada sampel terakhir">
         {!rss.length ? <Empty>Daftar RSS tidak tersedia.</Empty> : <ul className="data-list">

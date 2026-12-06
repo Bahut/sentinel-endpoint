@@ -30,11 +30,14 @@ export type Point = {
   timestamp: number; cpu: number | null; ram: number | null; swap: number | null;
   disk_busy: number | null; disk_mbps: number | null; temperature: number | null;
   cpu_temperature: number | null; nvme_temperature: number | null;
+  gpu_busy: number | null; gpu_mhz: number | null;
 };
 export type Performance = {
   points: Point[]; battery: { capacity: number | null; status: string | null; health: number | null } | null;
   ac_online: boolean | null; gpu_runtime: string | null; rss: [string, number][];
   source: string; limitation: string | null;
+  smart: { drive: string; updated: number; critical_warning: string[]; power_on_hours: number; temperature_c: number; selftest: string }[];
+  smart_error: string | null;
 };
 export type Quarantine = {
   id: string; signature: string | null; sha256: string | null; source: string | null;
