@@ -159,6 +159,19 @@ fn differences(before: &Baseline, after: &Baseline) -> Vec<(&'static str, String
     changes
 }
 
+fn rpm_matches(output: &str, path: &str, current: &FileState) -> bool {
+    output.lines().any(|line| {
+        let fields = line.split('\t').collect::<Vec<_>>();
+        let [name, digest, mode, "root", "root"] = fields.as_slice() else {
+            return false;
+        };
+        *name == path
+            && digest.len() == 64
+            && current.content.as_deref() == Some(*digest)
+            && u32::from_str_radix(mode, 8).ok() == Some(current.mode)
+    })
+}
+
 pub fn check(state: &Path) -> Result<Vec<String>> {
     let path = state.join("baseline.json");
     let before: Baseline = serde_json::from_reader(
@@ -171,8 +184,27 @@ pub fn check(state: &Path) -> Result<Vec<String>> {
         "{} differences; {unavailable} unavailable/truncated entries. Changes are observations, not proof of intrusion.",
         changes.len()
     )];
+    let mut rpm_checks = 0;
     for (kind, path) in changes.into_iter().take(150) {
-        lines.push(format!("{kind} | {}", host::safe(&path)));
+        let mut context = "";
+        if rpm_checks < 8
+            && Path::new(&path).starts_with("/etc")
+            && let Some(current) = after.get(&path)
+            && (current.uid, current.gid, current.mode & libc::S_IFMT) == (0, 0, libc::S_IFREG)
+        {
+            rpm_checks += 1;
+            let format = "[%{FILENAMES}\\t%{FILEDIGESTS}\\t%{FILEMODES:octal}\\t%{FILEUSERNAME}\\t%{FILEGROUPNAME}\\n]";
+            if host::text(
+                "/usr/bin/rpm",
+                &["-qf", "--queryformat", format, "--", &path],
+                2,
+            )
+            .is_ok_and(|output| rpm_matches(&output, &path, current))
+            {
+                context = " | SHA-256, mode and ownership match installed RPM metadata";
+            }
+        }
+        lines.push(format!("{kind} | {}{context}", host::safe(&path)));
     }
     Ok(lines)
 }
@@ -180,6 +212,21 @@ pub fn check(state: &Path) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requires_both_content_and_mode_to_match_package_metadata() {
+        let digest = "12".repeat(32);
+        let mut state = FileState {
+            mode: 0o100644,
+            uid: 0,
+            gid: 0,
+            content: Some(digest.clone()),
+        };
+        let metadata = format!("/etc/test\t{digest}\t100644\troot\troot");
+        assert!(rpm_matches(&metadata, "/etc/test", &state));
+        state.mode = 0o100666;
+        assert!(!rpm_matches(&metadata, "/etc/test", &state));
+    }
 
     #[test]
     fn detects_content_drift_and_records_symlinks_without_following() {
