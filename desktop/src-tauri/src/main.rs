@@ -41,6 +41,8 @@ fn main() -> anyhow::Result<()> {
                                         | "events.jsonl"
                                         | "telemetry.jsonl"
                                         | "trusted-apps.txt"
+                                        | "investigation-incidents.json"
+                                        | "investigation-cases.json"
                                 )
                             })
                     {

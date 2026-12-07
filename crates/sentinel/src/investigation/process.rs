@@ -85,8 +85,19 @@ fn exe_of(pid: u32) -> Option<String> {
         .map(|p| host::safe(&p.to_string_lossy()))
 }
 
-/// Inspect one process. `observed_at` is when an earlier observation named this PID (if any).
+/// Full inspection (hashes the executable, asks RPM for the owning package).
 pub fn investigate(pid: u32, observed_at: Option<u64>, events: &[NormEvent]) -> ProcessInfo {
+    investigate_with(pid, observed_at, events, true)
+}
+
+/// Inspect one process. `observed_at` is when an earlier observation named this PID (if any).
+/// With `deep == false` the expensive steps (hashing, RPM query) are skipped, which keeps GUI page loads cheap.
+pub fn investigate_with(
+    pid: u32,
+    observed_at: Option<u64>,
+    events: &[NormEvent],
+    deep: bool,
+) -> ProcessInfo {
     let mut info = ProcessInfo {
         pid,
         ..Default::default()
@@ -124,7 +135,9 @@ pub fn investigate(pid: u32, observed_at: Option<u64>, events: &[NormEvent]) -> 
             if let Ok(meta) = fs::metadata(format!("/proc/{pid}/exe")) {
                 info.exe_owner = Some((meta.uid(), meta.gid()));
                 info.exe_mode = Some(format!("{:o}", meta.mode() & 0o7777));
-                if meta.len() <= MAX_HASH_BYTES {
+                if !deep {
+                    info.limitations.push("Executable hash and package lookup were skipped in this overview; run `sentinel incidents investigate` for them.".into());
+                } else if meta.len() <= MAX_HASH_BYTES {
                     info.exe_sha256 = hash_exe(pid, stat.start_ticks, meta.len(), &mut info.limitations);
                 } else {
                     info.limitations.push("Executable is larger than the hashing limit; SHA-256 skipped.".into());
@@ -132,7 +145,7 @@ pub fn investigate(pid: u32, observed_at: Option<u64>, events: &[NormEvent]) -> 
             } else {
                 info.limitations.push("Executable metadata is not readable (permission or process ended).".into());
             }
-            if !info.exe_deleted && clean.starts_with('/') {
+            if deep && !info.exe_deleted && clean.starts_with('/') {
                 info.package = host::text("/usr/bin/rpm", &["-qf", "--queryformat", "%{NAME}-%{VERSION}-%{RELEASE}\n", "--", &clean], 2)
                     .ok()
                     .and_then(|t| t.lines().next().map(host::safe))

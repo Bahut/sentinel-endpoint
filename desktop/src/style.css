@@ -133,3 +133,28 @@ h2 { font-size: 1.04rem; font-weight: 680; }
 @media (prefers-reduced-motion: no-preference) {
   button { transition: background-color .12s ease, border-color .12s ease; }
 }
+
+/* Investigation Center */
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.inv-refresh { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.inline-check { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: .84rem; margin: 6px 0; }
+.inv-dists { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 18px; }
+.inv-dist { display: flex; flex-direction: column; gap: 6px; }
+.inv-bar { display: flex; height: 12px; border-radius: 6px; overflow: hidden; background: #0f1923; border: 1px solid var(--edge); }
+.inv-bar .seg { min-width: 4px; }
+.seg-critical { background: #ff7b80; } .seg-high { background: #ff9d9f; } .seg-medium { background: #ffcf86; }
+.seg-low { background: #7fd1ff; } .seg-info, .seg-signal { background: #6c8394; }
+.seg-confirmed { background: #63e6b3; } .seg-corroborated { background: #7fd1c3; } .seg-circumstantial { background: #b6a8ff; }
+.seg-empty { background: transparent; }
+.inv-grid { display: grid; grid-template-columns: minmax(240px, 1fr) minmax(0, 2fr); gap: 16px; align-items: start; margin-top: 12px; }
+.inv-list { list-style: none; display: flex; flex-direction: column; gap: 6px; max-height: 70vh; overflow: auto; padding: 0; }
+.inv-item { width: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; text-align: left; padding: 8px 10px; height: auto; }
+.inv-item.active { border-color: var(--accent); background: #12261f; }
+.inv-item-top { display: flex; justify-content: space-between; gap: 8px; width: 100%; }
+.inv-item-sum { overflow-wrap: anywhere; font-size: .86rem; }
+.inv-detail { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.inv-detail h3 { font-size: 1.05rem; } .inv-detail h4 { margin-top: 10px; font-size: .92rem; color: #cfe0ea; }
+.inv-badges, .inv-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0; }
+.table-wrap { overflow-x: auto; } .inv-table { width: 100%; border-collapse: collapse; font-size: .84rem; }
+.inv-table th, .inv-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--edge); vertical-align: top; overflow-wrap: anywhere; }
+@media (max-width: 830px) { .inv-grid { grid-template-columns: 1fr; } .inv-list { max-height: 36vh; } }

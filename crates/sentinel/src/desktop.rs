@@ -408,3 +408,183 @@ mod tests {
         assert!(points.iter().all(|point| point.disk_busy.is_none()));
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Investigation Center read model. Built from the stored incident/case/evidence state; the heavy
+// analysis (`incidents refresh`) only runs on request, so opening the page stays cheap.
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct IncidentEntities {
+    pub pids: Vec<u32>,
+    pub executables: Vec<String>,
+    pub paths: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct IncidentView {
+    #[serde(flatten)]
+    pub incident: crate::investigation::model::Incident,
+    pub entities: IncidentEntities,
+}
+
+#[derive(Serialize)]
+pub struct EvidenceRow {
+    #[serde(flatten)]
+    pub entry: crate::investigation::evidence::Entry,
+    pub integrity: &'static str,
+}
+
+#[derive(Serialize)]
+pub struct IntegrityRow {
+    pub differences: Vec<crate::integrity::Difference>,
+    pub total: usize,
+    pub unavailable: usize,
+}
+
+#[derive(Serialize)]
+pub struct InvestigationData {
+    pub generated: u64,
+    pub incident_total: usize,
+    pub incidents: Vec<IncidentView>,
+    pub severity: std::collections::BTreeMap<String, usize>,
+    pub confidence: std::collections::BTreeMap<String, usize>,
+    pub status: std::collections::BTreeMap<String, usize>,
+    pub cases: Vec<crate::investigation::model::Case>,
+    pub evidence: Vec<EvidenceRow>,
+    pub processes: Vec<crate::investigation::process::ProcessInfo>,
+    pub network: Option<crate::investigation::netinv::NetworkReport>,
+    pub integrity: Option<IntegrityRow>,
+    pub notes: Vec<String>,
+}
+
+const MAX_VIEW_INCIDENTS: usize = 150;
+
+pub fn investigation(state: &Path) -> Result<InvestigationData> {
+    use crate::investigation::{cases, evidence, netinv, normalize, process, store};
+    let now = host::now();
+    let mut notes = Vec::new();
+    if !state.join(store::INCIDENTS_FILE).exists() {
+        store::refresh(state, now)?; // first use only
+        notes.push("Initial analysis was run because no incident store existed yet.".to_owned());
+    }
+    let incidents = store::load(state)?;
+    let events: Vec<normalize::NormEvent> = host::history_tail(state, "events.jsonl", 4096)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|line| normalize::normalize(line, now).ok())
+        .collect();
+    let mut ordered: Vec<&crate::investigation::model::Incident> =
+        incidents.incidents.iter().collect();
+    ordered.sort_by(|a, b| {
+        a.status
+            .is_closed()
+            .cmp(&b.status.is_closed())
+            .then(b.last_observed.cmp(&a.last_observed))
+            .then(a.id.cmp(&b.id))
+    });
+    let count = |f: &dyn Fn(&crate::investigation::model::Incident) -> String| {
+        let mut map = std::collections::BTreeMap::new();
+        for incident in &incidents.incidents {
+            *map.entry(f(incident)).or_insert(0usize) += 1;
+        }
+        map
+    };
+    let severity = count(&|i| crate::investigation::report::severity_label(i.severity).to_owned());
+    let confidence = count(&|i| store::confidence_label(i.confidence).to_owned());
+    let status = count(&|i| i.status.as_str().to_owned());
+    let by_id: std::collections::HashMap<&str, &normalize::NormEvent> =
+        events.iter().map(|e| (e.id.as_str(), e)).collect();
+    let mut shown = Vec::new();
+    let mut pids: Vec<(u32, Option<u64>)> = Vec::new();
+    for incident in ordered.into_iter().take(MAX_VIEW_INCIDENTS) {
+        let members: Vec<&&normalize::NormEvent> = incident
+            .event_ids
+            .iter()
+            .filter_map(|id| by_id.get(id.as_str()))
+            .collect();
+        let mut entities = IncidentEntities {
+            pids: Vec::new(),
+            executables: Vec::new(),
+            paths: Vec::new(),
+        };
+        for e in members {
+            if let Some(pid) = e.entities.pid {
+                if !entities.pids.contains(&pid) {
+                    entities.pids.push(pid);
+                }
+                if !incident.status.is_closed()
+                    && pids.len() < 12
+                    && !pids.iter().any(|(p, _)| *p == pid)
+                {
+                    pids.push((pid, e.ts));
+                }
+            }
+            for item in e.entities.exe.iter().take(3) {
+                if !entities.executables.contains(item) {
+                    entities.executables.push(item.clone());
+                }
+            }
+            for item in e.entities.paths.iter().take(5) {
+                if !entities.paths.contains(item) {
+                    entities.paths.push(item.clone());
+                }
+            }
+        }
+        entities.pids.truncate(10);
+        entities.executables.truncate(5);
+        entities.paths.truncate(8);
+        shown.push(IncidentView {
+            incident: incident.clone(),
+            entities,
+        });
+    }
+    let processes = pids
+        .iter()
+        .map(|(pid, seen)| process::investigate_with(*pid, *seen, &events, false))
+        .collect();
+    let checks = evidence::verify(state, None).unwrap_or_default();
+    let rows: Vec<EvidenceRow> = evidence::list(state)?
+        .into_iter()
+        .take(100)
+        .map(|entry| {
+            let integrity = checks
+                .iter()
+                .find(|c| c.id == entry.id)
+                .map_or("unknown", |c| c.status);
+            EvidenceRow { entry, integrity }
+        })
+        .collect();
+    let network = match netinv::investigate(state, false, now) {
+        Ok(report) => Some(report),
+        Err(error) => {
+            notes.push(format!("Network inventory unavailable: {error}"));
+            None
+        }
+    };
+    let integrity = match crate::integrity::investigate(state) {
+        Ok(i) => Some(IntegrityRow {
+            differences: i.differences.into_iter().take(50).collect(),
+            total: i.total,
+            unavailable: i.unavailable,
+        }),
+        Err(_) => {
+            notes.push("No integrity baseline is available for comparison.".to_owned());
+            None
+        }
+    };
+    Ok(InvestigationData {
+        generated: now,
+        incident_total: incidents.incidents.len(),
+        incidents: shown,
+        severity,
+        confidence,
+        status,
+        cases: cases::load(state)?.cases,
+        evidence: rows,
+        processes,
+        network,
+        integrity,
+        notes,
+    })
+}

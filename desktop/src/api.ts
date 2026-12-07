@@ -48,6 +48,46 @@ export type AuditFinding = {
   evidence: string[]; limitation: string; recommendation: string;
 };
 export type AuditReport = { findings: AuditFinding[]; checked: string[]; notice: string };
+export type Sev = "info" | "low" | "medium" | "high" | "critical";
+export type Conf = "signal" | "circumstantial" | "corroborated" | "confirmed";
+export type IncidentStatus = "new" | "investigating" | "resolved" | "false_positive" | "archived";
+export type TimelineEvent = {
+  id: string; ts: number | null; source: string; category: string; severity: Sev; confidence: Conf;
+  summary: string; flags: string[]; why: string;
+};
+export type Incident = {
+  id: string; created: number; updated: number; first_observed: number | null; last_observed: number | null;
+  category: string; severity: Sev; confidence: Conf; status: IncidentStatus; summary: string;
+  events_total: number; timeline: TimelineEvent[]; evidence_refs: string[];
+  explanations: { rule: string; kind: "direct" | "circumstantial"; text: string; events: string[] }[];
+  limitations: string[]; recommended: string[]; notes: { at: number; text: string }[];
+  resolution: { at: number; status: IncidentStatus; text: string } | null;
+  entities: { pids: number[]; executables: string[]; paths: string[] };
+};
+export type CaseRow = {
+  id: string; created: number; updated: number; title: string; status: IncidentStatus;
+  incident_ids: string[]; evidence_refs: string[]; notes: { at: number; text: string }[];
+  resolution: { at: number; status: IncidentStatus; text: string } | null;
+};
+export type EvidenceRow = {
+  id: string; created: number; source: string; subject: string; sha256: string; bytes: number;
+  incident: string | null; integrity: "ok" | "modified" | "missing" | "unlisted" | "unknown";
+};
+export type ProcessRow = {
+  pid: number; found: boolean; comm: string | null; ppid: number | null; start_epoch: number | null;
+  exe: string | null; exe_deleted: boolean; exe_owner: [number, number] | null; exe_mode: string | null;
+  parents: { pid: number; comm: string; exe: string | null }[]; pid_reused: boolean; limitations: string[];
+};
+export type Investigation = {
+  generated: number; incident_total: number; incidents: Incident[];
+  severity: Record<string, number>; confidence: Record<string, number>; status: Record<string, number>;
+  cases: CaseRow[]; evidence: EvidenceRow[]; processes: ProcessRow[];
+  network: { listeners: { key: string; proto: string; port: number; scope: string; process: string | null }[];
+    exposed: number; unattributed: number; changed_since_last: string[]; unstable: string[]; limitations: string[] } | null;
+  integrity: { total: number; unavailable: number; differences: {
+    path: string; kind: string; changes: string[]; package: string | null; assessment: string; seen_before: number }[] } | null;
+  notes: string[];
+};
 type Views = {
   overview: {
     protection: Protection; privacy: PrivacySnapshot; performance: Performance | null;
@@ -57,6 +97,7 @@ type Views = {
   privacy: { snapshot: PrivacySnapshot; trusted: string[]; history: EventRow[] };
   network: { sockets: string[] | null; socket_error: string | null; evidence: string[] };
   audit: AuditReport;
+  investigation: Investigation;
   performance: Performance;
   diagnostics: { report: string[]; incidents: EventRow[] };
   quarantine: Quarantine[];
@@ -76,7 +117,16 @@ export type Action =
   | { kind: "watch_standard"; name: "Documents" | "Desktop" }
   | { kind: "watch_pick" | "exclude_pick" }
   | { kind: "watch_remove" | "exclude_remove"; path: string }
-  | { kind: "quick_scan"; hours: number | null };
+  | { kind: "quick_scan"; hours: number | null }
+  | { kind: "investigation_refresh"; audit: boolean }
+  | { kind: "incident_status"; id: string; status: IncidentStatus; note: string | null }
+  | { kind: "incident_note"; id: string; text: string }
+  | { kind: "collect_evidence"; incident: string }
+  | { kind: "case_create"; title: string }
+  | { kind: "case_add_incident"; case: string; incident: string }
+  | { kind: "case_note"; case: string; text: string }
+  | { kind: "case_status"; case: string; status: IncidentStatus; note: string | null }
+  | { kind: "export_report"; case: string; format: "json" | "html"; redact: boolean };
 export type ScanSummary = {
   visited: number; clean: number; detections: number; skipped: number; errors: number; truncated: boolean;
 };

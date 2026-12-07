@@ -26,6 +26,33 @@ const views = [
     notice: "Temuan adalah observasi konfigurasi, bukan bukti malware.", checked: ["port terbuka"],
     findings: [{ id: "fixture", risk: "medium" as const, title: "Fixture temuan", evidence: ["bukti fixture"], limitation: "batas fixture", recommendation: "saran fixture" }],
   } },
+  { page: "investigation", data: {
+    generated: 1800000000, incident_total: 2,
+    severity: { high: 1, medium: 1 }, confidence: { confirmed: 1, circumstantial: 1 }, status: { new: 2 },
+    incidents: [
+      { id: "inc-fixture01", created: 1800000000, updated: 1800000000, first_observed: 1799999000, last_observed: 1799999900, category: "signature_detection",
+        severity: "high" as const, confidence: "confirmed" as const, status: "new" as const, summary: "Signature Eicar-Test-Signature matched /home/fixture/eicar.txt (isolated)",
+        events_total: 2, evidence_refs: ["evd-fixture1"],
+        timeline: [
+          { id: "ev-a", ts: 1799999000, source: "antivirus", category: "antivirus_signature", severity: "high" as const, confidence: "confirmed" as const, summary: "Signature matched <script>alert(1)</script>", flags: [], why: "Same quarantine ID q-fixture" },
+          { id: "ev-b", ts: 1799999900, source: "quarantine", category: "quarantine_restored", severity: "low" as const, confidence: "confirmed" as const, summary: "quarantine restored q-fixture", flags: [], why: "Same quarantine ID q-fixture" },
+        ],
+        explanations: [{ rule: "quarantine_id", kind: "direct" as const, text: "Same quarantine ID q-fixture", events: ["ev-a", "ev-b"] }],
+        limitations: ["An observation is not proof of compromise."], recommended: ["Review the quarantine list; nothing is done automatically."],
+        notes: [{ at: 1800000000, text: "checked the source" }], resolution: null,
+        entities: { pids: [4242], executables: ["/usr/bin/fixture"], paths: ["/home/fixture/eicar.txt"] } },
+      { id: "inc-fixture02", created: 1800000000, updated: 1800000000, first_observed: 1799990000, last_observed: 1799990000, category: "suspicious_process",
+        severity: "medium" as const, confidence: "circumstantial" as const, status: "new" as const, summary: "PID 77 runs a temporary executable",
+        events_total: 1, evidence_refs: [], timeline: [], explanations: [], limitations: [], recommended: [], notes: [], resolution: null,
+        entities: { pids: [], executables: [], paths: [] } },
+    ],
+    cases: [{ id: "case-fixture", created: 1800000000, updated: 1800000000, title: "Fixture case", status: "new" as const, incident_ids: [], evidence_refs: [], notes: [], resolution: null }],
+    evidence: [{ id: "evd-fixture1", created: 1800000000, source: "incident", subject: "inc-fixture01", sha256: "a".repeat(64), bytes: 900, incident: "inc-fixture01", integrity: "ok" as const }],
+    processes: [{ pid: 4242, found: true, comm: "fixture", ppid: 1, start_epoch: 1799999000, exe: "/usr/bin/fixture", exe_deleted: false, exe_owner: [0, 0] as [number, number], exe_mode: "755", parents: [], pid_reused: false, limitations: ["Fixture limitation."] }],
+    network: { listeners: [{ key: "tcp/4000/loopback/x", proto: "tcp", port: 4000, scope: "loopback", process: "fixture (pid 1)" }], exposed: 0, unattributed: 0, changed_since_last: [], unstable: [], limitations: ["Fixture network limit."] },
+    integrity: { total: 1, unavailable: 5, differences: [{ path: "/etc/fixture.conf", kind: "changed", changes: ["hash"], package: null, assessment: "unexplained", seen_before: 0 }] },
+    notes: [],
+  } },
   { page: "performance", data: {
     points: [1800000000, 1800000060].map((timestamp, index) => ({
       timestamp, cpu: index ? 25 : null, ram: 42, swap: null, disk_busy: null,
@@ -73,13 +100,13 @@ async function fixture(page: Page) {
 
 const nav = (page: Page, name: string) => page.getByRole("navigation").getByRole("button", {name, exact: true}).click();
 
-test("all ten views, missing metrics, and responsive navigation", async ({page}) => {
+test("all eleven views, missing metrics, and responsive navigation", async ({page}) => {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   await fixture(page);
   await expect(page.getByText("Kolektor terputus").first()).toBeVisible();
   for (const [name, title] of [
-    ["Antivirus", "Pemindaian manual"], ["Privasi", "Akses yang terlihat"], ["Jaringan", "Port listen"], ["Audit", "Temuan konfigurasi"],
+    ["Antivirus", "Pemindaian manual"], ["Privasi", "Akses yang terlihat"], ["Jaringan", "Port listen"], ["Audit", "Temuan konfigurasi"], ["Investigasi", "Ikhtisar"],
     ["Performa", "Pemakaian sumber daya"], ["Diagnostik", "Laporan boot sebelumnya"],
     ["Karantina", "Berkas dalam karantina"], ["Log peristiwa", "Log peristiwa"], ["Pengaturan", "Preferensi GUI"],
   ] as const) {
@@ -139,6 +166,54 @@ test("UI maps actions to typed IPC without sending path or confirmation for nati
       {kind: "export", filter: {query: "Eicar", category: "", severity: "critical", from: null, until: null}},
     ].map(request => ({command: "perform_action", request})),
   ]);
+});
+
+test("Investigation Center escapes untrusted data, filters, and maps actions to typed IPC (fixture, not native Tauri)", async ({page}) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await fixture(page);
+  await nav(page, "Investigasi");
+  await expect(page.getByRole("heading", {name: "Ikhtisar", level: 2})).toBeVisible();
+  // Untrusted event text is rendered as text, never as markup.
+  await expect(page.getByText("Signature matched <script>alert(1)</script>")).toBeVisible();
+  expect(await page.locator("article script").count()).toBe(0);
+  await expect(page.getByText("Keparahan: Tinggi")).toBeVisible();
+  await expect(page.getByText("Keyakinan: Terkonfirmasi")).toBeVisible();
+  await expect(page.getByText("Langsung", {exact: true})).toBeVisible();
+  await expect(page.getByText("Metadata proses (baca saja)")).toBeVisible();
+  // Filtering and keyboard-accessible selection.
+  const list = page.getByRole("list", {name: "Daftar insiden"});
+  await page.getByLabel("Cari", {exact: true}).fill("temporary");
+  await expect(list.getByRole("button", {name: /inc-fixture02/})).toBeVisible();
+  await expect(list.getByRole("button", {name: /inc-fixture01/})).toHaveCount(0);
+  await page.getByLabel("Cari", {exact: true}).fill("zzz-no-match");
+  await expect(page.getByText("Tidak ada insiden yang cocok dengan filter.")).toBeVisible();
+  await page.getByLabel("Cari", {exact: true}).fill("");
+  await list.getByRole("button", {name: /inc-fixture02/}).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", {name: "inc-fixture02", level: 3})).toBeVisible();
+  await list.getByRole("button", {name: /inc-fixture01/}).click();
+  // Actions map to typed requests; no path or confirmation flag crosses the boundary.
+  await page.getByRole("button", {name: "Mulai selidiki"}).click();
+  await page.getByLabel("Tulis catatan investigasi").fill("diperiksa");
+  await page.getByRole("button", {name: "Tambah"}).first().click();
+  await page.getByRole("button", {name: "Simpan bukti (metadata)"}).click();
+  await page.getByRole("button", {name: "Perbarui analisis"}).click();
+  await page.getByLabel("Judul kasus").fill("Kasus uji");
+  await page.getByRole("button", {name: "Buat kasus"}).click();
+  await page.getByRole("button", {name: "Tambah inc-fixture01"}).click();
+  await page.getByRole("button", {name: "Laporan HTML"}).click();
+  const calls = await page.evaluate(() => (globalThis as typeof globalThis & {testCalls: {request: unknown}[]}).testCalls);
+  expect(calls.map(c => c.request)).toEqual([
+    {kind: "incident_status", id: "inc-fixture01", status: "investigating", note: null},
+    {kind: "incident_note", id: "inc-fixture01", text: "diperiksa"},
+    {kind: "collect_evidence", incident: "inc-fixture01"},
+    {kind: "investigation_refresh", audit: false},
+    {kind: "case_create", title: "Kasus uji"},
+    {kind: "case_add_incident", case: "case-fixture", incident: "inc-fixture01"},
+    {kind: "export_report", case: "case-fixture", format: "html", redact: true},
+  ]);
+  expect(errors).toEqual([]);
 });
 
 test("regular browser fails closed without showing invented telemetry", async ({page}) => {

@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, bail};
 use sentinel::{
-    audit, config, desktop, diagnosis, host, incidents, network, privacy, scan, status,
+    audit, config, desktop, diagnosis, host, incidents, investigation, network, privacy, scan,
+    status,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -35,6 +36,7 @@ pub enum Page {
     Privacy,
     Network,
     Audit,
+    Investigation,
     Performance,
     Diagnostics,
     Quarantine,
@@ -68,6 +70,7 @@ pub enum View {
         evidence: Vec<String>,
     },
     Audit(audit::Report),
+    Investigation(Box<desktop::InvestigationData>),
     Performance(desktop::Performance),
     Diagnostics {
         report: Vec<String>,
@@ -105,6 +108,7 @@ fn load_view(state: &Path, page: Page) -> Result<View> {
         },
         Page::Privacy => View::Privacy(desktop::privacy(state)?),
         Page::Audit => View::Audit(audit::run(state)),
+        Page::Investigation => View::Investigation(Box::new(desktop::investigation(state)?)),
         Page::Network => {
             let (sockets, socket_error) = match network::sockets() {
                 Ok(value) => (
@@ -211,6 +215,42 @@ pub enum Action {
     QuickScan {
         hours: Option<u32>,
     },
+    InvestigationRefresh {
+        audit: bool,
+    },
+    IncidentStatus {
+        id: String,
+        status: String,
+        note: Option<String>,
+    },
+    IncidentNote {
+        id: String,
+        text: String,
+    },
+    CollectEvidence {
+        incident: String,
+    },
+    CaseCreate {
+        title: String,
+    },
+    CaseAddIncident {
+        case: String,
+        incident: String,
+    },
+    CaseNote {
+        case: String,
+        text: String,
+    },
+    CaseStatus {
+        case: String,
+        status: String,
+        note: Option<String>,
+    },
+    ExportReport {
+        case: String,
+        format: String,
+        redact: bool,
+    },
 }
 
 fn valid_id(id: &str) -> bool {
@@ -232,6 +272,21 @@ fn confirm(window: &WebviewWindow, title: &str, message: String) -> bool {
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancel)
         .blocking_show()
+}
+
+/// `prefix` + hex digits only; keeps identifiers from carrying paths or markup.
+fn valid_token(prefix: &str, id: &str) -> bool {
+    id.strip_prefix(prefix).is_some_and(|rest| {
+        !rest.is_empty() && rest.len() <= 16 && rest.bytes().all(|b| b.is_ascii_hexdigit())
+    })
+}
+
+fn require(ok: bool, what: &str) -> Result<()> {
+    if ok {
+        Ok(())
+    } else {
+        bail!("{what} tidak valid.")
+    }
 }
 
 fn selected(path: Option<FilePath>) -> Result<Option<PathBuf>> {
@@ -462,6 +517,109 @@ fn action(window: &WebviewWindow, state: &Path, request: Action) -> Result<Optio
                 desktop::export_events(state, &target, &filter)?
             )
         }
+        Action::InvestigationRefresh { audit } => {
+            let lines = investigation::cli::refresh(state, audit, host::now())?;
+            lines.join(" ")
+        }
+        Action::IncidentStatus { id, status, note } => {
+            require(valid_token("inc-", &id), "ID insiden")?;
+            let status = investigation::cli::parse_status(&status)?;
+            if status.is_closed()
+                && !confirm(
+                    window,
+                    "Ubah status insiden",
+                    format!(
+                        "Tandai {id} sebagai {}? Peristiwa asli tetap tersimpan dan status dapat dibuka kembali.",
+                        status.as_str()
+                    ),
+                )
+            {
+                return Ok(None);
+            }
+            investigation::store::set_status(state, &id, status, note.as_deref(), host::now())?;
+            format!("{id} kini berstatus {}.", status.as_str())
+        }
+        Action::IncidentNote { id, text } => {
+            require(valid_token("inc-", &id), "ID insiden")?;
+            investigation::store::add_note(state, &id, &text, host::now())?;
+            "Catatan ditambahkan.".into()
+        }
+        Action::CollectEvidence { incident } => {
+            require(valid_token("inc-", &incident), "ID insiden")?;
+            let entry = investigation::evidence::collect_timeline(state, &incident, host::now())?;
+            investigation::store::attach_evidence(state, &incident, &entry.id, host::now())?;
+            format!(
+                "Bukti {} disimpan (hanya metadata, SHA-256 {}).",
+                entry.id,
+                &entry.sha256[..16]
+            )
+        }
+        Action::CaseCreate { title } => {
+            format!(
+                "Kasus {} dibuat.",
+                investigation::cases::create(state, &title, host::now())?
+            )
+        }
+        Action::CaseAddIncident { case, incident } => {
+            require(
+                valid_token("case-", &case) && valid_token("inc-", &incident),
+                "ID kasus atau insiden",
+            )?;
+            investigation::cases::add_incident(state, &case, &incident, host::now())?;
+            format!("{incident} ditautkan ke {case}.")
+        }
+        Action::CaseNote { case, text } => {
+            require(valid_token("case-", &case), "ID kasus")?;
+            investigation::cases::add_note(state, &case, &text, host::now())?;
+            "Catatan kasus ditambahkan.".into()
+        }
+        Action::CaseStatus { case, status, note } => {
+            require(valid_token("case-", &case), "ID kasus")?;
+            let status = investigation::cli::parse_status(&status)?;
+            if status.is_closed()
+                && !confirm(
+                    window,
+                    "Ubah status kasus",
+                    format!(
+                        "Tandai {case} sebagai {}? Insiden dan bukti tidak dihapus.",
+                        status.as_str()
+                    ),
+                )
+            {
+                return Ok(None);
+            }
+            investigation::cases::set_status(state, &case, status, note.as_deref(), host::now())?;
+            format!("{case} kini berstatus {}.", status.as_str())
+        }
+        Action::ExportReport {
+            case,
+            format,
+            redact,
+        } => {
+            require(valid_token("case-", &case), "ID kasus")?;
+            require(matches!(format.as_str(), "json" | "html"), "Format laporan")?;
+            let target = selected(
+                window
+                    .dialog()
+                    .file()
+                    .set_parent(window)
+                    .set_title("Simpan laporan investigasi")
+                    .set_file_name(format!("sentinel-{case}.{format}"))
+                    .blocking_save_file(),
+            )?;
+            let Some(target) = target else {
+                return Ok(None);
+            };
+            investigation::cli::report_export(
+                state,
+                &case,
+                &format,
+                redact,
+                Some(&target),
+                host::now(),
+            )?
+            .join(" ")
+        }
     };
     Ok(Some(message))
 }
@@ -570,6 +728,30 @@ mod tests {
             from_str::<Action>(r#"{"kind":"quick_scan","hours":null}"#),
             Ok(Action::QuickScan { hours: None })
         ));
+        // Investigation actions are typed, reject unknown fields, and identifiers cannot carry paths.
+        for bad in [
+            r#"{"kind":"incident_status","id":"inc-ab12","status":"resolved","note":null,"confirm":true}"#,
+            r#"{"kind":"export_report","case":"case-ab12","format":"html","redact":true,"path":"/etc/x"}"#,
+            r#"{"kind":"collect_evidence","incident":"inc-ab12","path":"/etc/shadow"}"#,
+            r#"{"kind":"case_create"}"#,
+        ] {
+            assert!(from_str::<Action>(bad).is_err(), "{bad}");
+        }
+        assert!(matches!(
+            from_str::<Action>(r#"{"kind":"investigation_refresh","audit":false}"#),
+            Ok(Action::InvestigationRefresh { audit: false })
+        ));
+        assert!(valid_token("inc-", "inc-0123456789abcdef") && valid_token("case-", "case-ab12cd"));
+        for bad in [
+            "inc-",
+            "inc-../../x",
+            "inc-0123456789abcdef0",
+            "case-ab12",
+            "inc-zz",
+            "inc-ab12\n",
+        ] {
+            assert!(!valid_token("inc-", bad), "{bad}");
+        }
         let capability: serde_json::Value =
             from_str(include_str!("../capabilities/main.json")).unwrap();
         assert_eq!(capability["windows"], serde_json::json!(["main"]));
