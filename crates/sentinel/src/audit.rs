@@ -1214,13 +1214,13 @@ mod tests {
             "3080",
             "",
         ]
-        .join(" ");
+        .join("\0");
         assert_eq!(
             docker_publish(&cmd),
             Some(("0.0.0.0".into(), 3080, "tcp".into()))
         );
         assert_eq!(
-            docker_publish(&["/usr/bin/python3", "-host-ip", "1.1.1.1", ""].join(" ")),
+            docker_publish(&["/usr/bin/python3", "-host-ip", "1.1.1.1", ""].join("\0")),
             None
         );
     }
