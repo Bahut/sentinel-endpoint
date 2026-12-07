@@ -7,6 +7,7 @@ pub mod health;
 pub mod host;
 pub mod incidents;
 pub mod integrity;
+pub mod investigation;
 pub mod network;
 pub mod privacy;
 pub mod scan;

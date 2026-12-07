@@ -1,0 +1,6 @@
+//! Incident investigation and forensics (v0.7.0).
+//!
+//! Everything here is local and read-only with respect to the monitored system. State written by
+//! this module lives in SENTINEL's own state directory with mode 0600/0700 and is bounded.
+pub mod model;
+pub mod normalize;
