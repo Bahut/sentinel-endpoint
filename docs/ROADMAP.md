@@ -2,6 +2,9 @@
 
 Candidates only. None of this is scheduled or promised, and 0.7.0 has not been started.
 
+## Scheduled for v0.9.0
+- Extended soak testing: multi-hour runs of the collector and the desktop application together (resource trend, leak detection, repeated navigation and reloads) on top of the short runs recorded in [BENCHMARKS](BENCHMARKS.md).
+
 ## Verification debt
 - A repeatable native Tauri test harness (the 0.7.0 checks used Hyprland key dispatch plus OCR by hand); notes, confirmation dialogs, save dialogs and evidence collection are still unverified natively.
 - Test with real remote-desktop and screen-sharing software on Wayland.

@@ -17,13 +17,13 @@ Nothing in the collector, antivirus path, integrity baseline or system sampler c
 
 - Rust: formatting, Clippy with `-D warnings`, 128 library tests, 6 end-to-end CLI tests against the real binary (isolated state, synthetic fixtures), 1 network test, and the host ClamAV integration tests (`--ignored`).
 - Desktop: Clippy, 4 Playwright fixture tests (fixture-based, **not** native Tauri), TypeScript and lint.
-- Native: on Fedora 44 / Hyprland the built GUI opened the Audit page and the Investigation Center with real host data, and the refresh action ran through the real IPC.
+- Native (Fedora 44 / Hyprland, temporary state, synthetic fixtures; results checked against the files written): Audit page, Investigation Center, refresh, case creation, notes, the native confirmation dialog (cancel and confirm), evidence collection and verification, the native save dialog with redacted HTML and unredacted JSON export, no overwrite of existing files, and closing the GUI without affecting the collector. Stability: two native GUI soak runs of 25 and 29 minutes without a crash; a long-duration soak is not complete and is scheduled for v0.9.0.
 - Dependencies: `cargo audit` reports no vulnerabilities (one unmaintained-crate warning, `chrono`, desktop lockfile only); `npm audit` reports none.
 - Performance on this machine: collector CPU 0.69 % (0.7.0) vs 0.70 % (0.6.0) of one core over three alternating A/B rounds; investigation commands take 0.04–0.11 s on a real event log. See [BENCHMARKS.md](BENCHMARKS.md).
 
 ## Known limitations
 
-See [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md). Notably: typing notes, confirmation dialogs, the report save dialog and evidence collection were not exercised in the native window; evidence and reports are not signed; correlation is bounded to the newest 4096 log lines; boots are inferred from telemetry; and the 0.6.0 gaps (five unreadable baseline entries, partial SMART data, no `nouveau` GPU telemetry, privacy indicator limits) are unchanged.
+See [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md). Notably: the on-screen error banner after a refused export and some secondary GUI actions were not verified natively; long-duration stability is not established; evidence and reports are not signed; correlation is bounded to the newest 4096 log lines; boots are inferred from telemetry; and the 0.6.0 gaps (five unreadable baseline entries, partial SMART data, no `nouveau` GPU telemetry, privacy indicator limits) are unchanged.
 
 ## Upgrade notes
 

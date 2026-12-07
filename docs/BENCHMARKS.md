@@ -15,7 +15,7 @@ Same machine and method as below. The collector code is unchanged in 0.7.0; the 
 
 The difference (−0.005 point) is far smaller than the spread between rounds, so no change is claimed. The candidate was built before the version string was bumped from 0.6.0 to 0.7.0; the code is otherwise identical to the release candidate.
 
-### Cost of the investigation operations (release build, real 93-line event log, 0.7.0)
+### Cost of the investigation operations (release build, small real event log, 0.7.0)
 
 | Operation | Wall time | Peak RSS |
 |---|---|---|
@@ -30,16 +30,18 @@ The difference (−0.005 point) is far smaller than the spread between rounds, s
 
 These ran on a small log; they show that analysis is cheap at this scale, not how it behaves with hundreds of thousands of events. Analysis is capped at 5000 events per run by design. Timings below 10 ms are below the resolution of the measurement.
 
-### Desktop stability (native, 25 minutes)
+### Desktop stability (native, two runs of 25 and 29 minutes)
 
-The release `sentinel-desktop` was started under Hyprland/Wayland with an isolated state directory, navigated to the Investigation Center, and an event line was appended every 30 s so that the file watcher reloaded the page view (which rebuilds incidents, process overview, listener inventory and baseline comparison) 50 times.
+The release `sentinel-desktop` was started under Hyprland/Wayland with an isolated state directory containing synthetic events, and an event line was appended every 30 s so that the file watcher reloaded the visible page.
 
-| Metric (whole process tree, 3 processes) | Min | Max | Last |
-|---|---|---|---|
-| PSS | 266 MiB | 272 MiB | 270 MiB |
-| RSS | 423 MiB | 428 MiB | 427 MiB |
+| Run | Duration | What happened | PSS (whole process tree, 3 processes) | RSS |
+|---|---|---|---|---|
+| A | 25 min, 50 samples | Investigation Center only; 50 page-view reloads (rebuilds incidents, process overview, listener inventory, baseline comparison) | 266–272 MiB, median 269 → 270 (first vs second half) | 423–428 MiB |
+| B | 29 min, 59 samples (planned 60 min, stopped early) | Navigation every 5 minutes: Performa → Audit → Investigation Center, plus reloads | 249 → 264 MiB in the first 10 minutes (cache warm-up), then 264–265 MiB for the remaining 19 minutes | 416–434 MiB |
 
-Median PSS was 269 MiB in the first half and 270 MiB in the second. No monotonic growth appeared and the log stayed empty. This is a 25-minute observation of one page on one machine; it does not prove the absence of slow leaks. It is also not comparable with the 204 MiB PSS recorded in 0.6.0 (different page, different build, different load), and the 148 MiB figure quoted for 0.6.0 was the main process only, not the tree.
+No crash, no error output. Mean GUI CPU between samples was 0.55 % of one core (median 0.30 %, peak 3.1 % while navigating). The least-squares slope over the last 15 minutes of run B is about 10 MiB/hour but is dominated by one-megabyte steps; PSS after each return to the Investigation Center was 251, 259, 263, 264, 265, 265 MiB, i.e. flattening.
+
+**This is not a long-duration stability result.** Roughly 54 minutes of native observation in total, on one machine, one build, one synthetic state. It shows no crash and no sustained growth in that window; it cannot rule out a slow leak. A multi-hour extended soak with collector and GUI together is scheduled for the v0.9.0 milestone. The 204 MiB PSS recorded for 0.6.0 and the 148 MiB figure for one 0.6.0 process are not comparable (different page, build and load).
 
 ## 0.6.0
 
