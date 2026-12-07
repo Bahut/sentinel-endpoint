@@ -858,6 +858,52 @@ fn startup_files(home: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// Executable absolut pada `ExecStart=` pertama (tanpa awalan `-@:+!`), jika jalurnya tidak ada.
+pub fn missing_exec(text: &str, home: &Path) -> Option<PathBuf> {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find_map(|l| l.strip_prefix("ExecStart="))?;
+    let first = line
+        .split_whitespace()
+        .next()?
+        .trim_start_matches(['@', '-', ':', '+', '!']);
+    let path = PathBuf::from(first.replace("%h", &home.to_string_lossy()));
+    (path.is_absolute() && fs::symlink_metadata(&path).is_err()).then_some(path)
+}
+
+fn missing_exec_findings(home: &Path, out: &mut Vec<Finding>) {
+    let mut evidence = Vec::new();
+    for dir in [
+        home.join(".config/systemd/user"),
+        PathBuf::from("/etc/systemd/system"),
+    ] {
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".service")
+                && let Some(text) = read_text(&entry.path())
+                && let Some(path) = missing_exec(&text, home)
+            {
+                evidence.push(format!(
+                    "{name}: ExecStart merujuk {} yang tidak ada",
+                    shown(&path, home)
+                ));
+            }
+        }
+    }
+    if !evidence.is_empty() {
+        evidence.sort();
+        out.push(finding(
+            "missing_executable",
+            "low",
+            format!("{} unit systemd merujuk executable yang tidak tersedia", evidence.len()),
+            evidence,
+            "Hanya ExecStart= pertama berjalur absolut pada unit pengguna dan /etc/systemd/system; unit paket RPM di /usr/lib tidak diperiksa. Unit yang dinonaktifkan juga terdaftar.",
+            "Hapus atau nonaktifkan unit yatim secara manual. Unit yang merujuk berkas hilang gagal dimulai, dan jalur kosong dapat diisi program lain.",
+        ));
+    }
+}
+
 fn startup_findings(home: &Path, out: &mut Vec<Finding>) {
     let mut units = BTreeMap::new();
     for dir in [
@@ -1078,6 +1124,7 @@ pub fn run(state: &Path) -> Report {
     path_findings(&home, &mut findings);
     ld_findings(&home, &mut findings);
     startup_findings(&home, &mut findings);
+    missing_exec_findings(&home, &mut findings);
     account_findings(&home, &mut findings);
     integrity_findings(state, &mut findings);
     let rank = |r: &str| {
@@ -1096,6 +1143,7 @@ pub fn run(state: &Path) -> Report {
             "PATH proses dan unit sistem",
             "LD_LIBRARY_PATH proses pengguna dan ld.so.preload",
             "startup redundan dan pola persistensi",
+            "unit systemd yang merujuk executable hilang",
             "izin berkas kredensial dan keanggotaan grup",
             "perubahan terhadap baseline integritas",
         ],
@@ -1349,5 +1397,27 @@ mod tests {
                 && text.contains("batas deteksi")
                 && text.contains("bukan bukti malware")
         );
+    }
+
+    #[test]
+    fn missing_exec_flags_only_absolute_nonexistent_paths() {
+        let home = tempfile::tempdir().unwrap();
+        let real = home.path().join("tool");
+        fs::write(&real, "x").unwrap();
+        let unit = |exe: &str| format!("[Service]\nExecStart=-{exe} serve\n");
+        assert_eq!(
+            missing_exec(&unit("/nonexistent/ollama"), home.path()),
+            Some(PathBuf::from("/nonexistent/ollama"))
+        );
+        assert_eq!(
+            missing_exec(&unit("%h/gone"), home.path()),
+            Some(home.path().join("gone"))
+        );
+        assert_eq!(
+            missing_exec(&unit(real.to_str().unwrap()), home.path()),
+            None
+        );
+        assert_eq!(missing_exec(&unit("fumon"), home.path()), None);
+        assert_eq!(missing_exec("[Service]\nUser=x\n", home.path()), None);
     }
 }
