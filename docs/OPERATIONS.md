@@ -1,6 +1,8 @@
-# SENTINEL
+# SENTINEL operations notes (Fedora)
 
-Local endpoint observation and diagnostics for Fedora/Wayland. The Rust CLI and Ratatui dashboard use live system data. See [verified behavior and open work](PROGRESS.md) and the [threat model](tasks/plan.md).
+> Detailed operational notes, partly in Indonesian. For an overview start with the [README](../README.md).
+
+Local endpoint observation and diagnostics for Fedora/Wayland. The Rust CLI and Ratatui dashboard use live system data. See [verified behavior and open work](../PROGRESS.md) and the [threat model](../tasks/plan.md).
 
 ## Build and try it
 
@@ -122,7 +124,7 @@ Pengamatan privasi kini memuat **keyakinan atribusi** (high: deskriptor kernel d
 
 SMART NVMe dibaca dari `udisks2` (properti tersimpan; tidak memicu pembaruan dan tanpa hak istimewa): peringatan kritis, jam hidup, suhu controller, hasil self-test. Peringatan kritis menjadi bukti langsung pada laporan diagnosis. Log error dan persentase keausan tidak tersedia. Untuk GPU, iGPU Intel (i915) dilaporkan dari frekuensi aktual dan residensi RC6 (utilisasi perkiraan); dGPU nouveau tidak menyediakan utilisasi, VRAM, atau suhu.
 
-Rencana portabilitas (Windows, mode penilaian risiko read-only): [docs/PORTABILITY.md](docs/PORTABILITY.md).
+Rencana portabilitas (Windows, mode penilaian risiko read-only): [docs/PORTABILITY.md](PORTABILITY.md).
 
 ## Verification
 

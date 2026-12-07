@@ -1,0 +1,71 @@
+# SENTINEL
+
+A lightweight, local-first endpoint security, privacy monitoring, and system diagnostics suite for Linux, built with Rust and Tauri.
+
+> **Status: 0.6.0, developed and verified on a single Fedora 44 / Hyprland (Wayland) workstation.**
+> SENTINEL is an observation and triage tool. It does not provide complete protection, it cannot detect every compromise, and a clean result is not proof that a system is free of malware. See [Known limitations](docs/KNOWN_LIMITATIONS.md) and the [threat model](docs/THREAT_MODEL.md).
+
+## What it does
+
+| Area | Capability |
+|---|---|
+| Antivirus | On-demand and event-driven scanning through the system ClamAV (`clamd`) with optional YARA rules. Detections are isolated into a copy-first quarantine; restore never overwrites and never grants execute permission. |
+| Directory monitoring | A collector watches `~/Downloads` and any directories you add. Additional directories use **copy-only** quarantine: the original file is not moved or deleted. Automatic isolation applies only to directories you explicitly pass with `--isolate-dir`. |
+| Privacy monitoring | Observes processes holding camera or audio devices and PipeWire links, with an attribution confidence level. Remote-desktop and screen-recorder indicators are metadata only and are **not** proof of active recording. No sensor content is ever read. |
+| Integrity baseline | SHA-256, mode, ownership and symlink targets for persistence locations, executables in user and `/usr/local` bin directories, systemd units, startup scripts and Docker Compose files (contents are never stored). A baseline is an *observed state*, never proof of a clean system. It is never replaced silently and never auto-accepts changes. |
+| Security configuration audit | Read-only checks for exposed ports, Docker published ports, unauthenticated local HTTP, world-writable files and libraries, `PATH` and `LD_LIBRARY_PATH` hijack risks, redundant startup entries, suspicious persistence patterns, missing service executables, unsafe credential-file permissions and privileged group membership. Every finding carries evidence, a risk level, detection limits and a recommendation. Nothing is remediated automatically. |
+| Diagnostics | Evidence-based freeze/crash reports, CPU/RAM/disk/temperature/PSI telemetry, NVMe SMART (read-only through udisks2) and Intel iGPU telemetry. |
+| Interfaces | A Rust CLI, a Ratatui terminal dashboard, and a Tauri 2 desktop GUI (React, TypeScript) that reuses the same Rust backend. |
+
+## Design principles
+
+- **Local first.** No cloud service, no telemetry upload, no account.
+- **Read before write.** Collection is read-only. Anything that changes the host (quarantine restore/delete, process stop, firewall block) needs an explicit `--confirm` or a native confirmation dialog.
+- **Evidence, not verdicts.** Heuristics are labelled as heuristics. Findings state their limits.
+- **No privilege creep.** The collector runs as the desktop user. The optional system sampler is a read-only systemd unit with `DynamicUser`, no capabilities and no network.
+
+## Quick start
+
+```bash
+cargo build --release --locked
+target/release/sentinel doctor        # dependency and permission check
+target/release/sentinel status
+target/release/sentinel audit         # read-only security configuration audit
+target/release/sentinel dashboard     # terminal UI
+```
+
+Requirements, installation, the optional services and uninstall steps are in [docs/INSTALL.md](docs/INSTALL.md). Every command is listed in [docs/CLI.md](docs/CLI.md).
+
+## Screenshots
+
+Screenshots are rendered from the project's Playwright test fixtures (synthetic data) in a browser; they are **not** captures of a real host or of the native window. The GUI text is currently Indonesian. All pages are in [docs/screenshots](docs/screenshots).
+
+![Audit page](docs/screenshots/audit.png)
+![Antivirus page](docs/screenshots/antivirus.png)
+
+## Documentation
+
+- [Architecture](docs/ARCHITECTURE.md)
+- [Threat model](docs/THREAT_MODEL.md)
+- [Installation and uninstall](docs/INSTALL.md)
+- [CLI reference](docs/CLI.md)
+- [Benchmarks](docs/BENCHMARKS.md)
+- [Known limitations](docs/KNOWN_LIMITATIONS.md)
+- [Roadmap](docs/ROADMAP.md)
+- [Operations notes (Fedora, partly Indonesian)](docs/OPERATIONS.md) and [portability plan](docs/PORTABILITY.md)
+- [Changelog](CHANGELOG.md), [Security policy](SECURITY.md), [Contributing](CONTRIBUTING.md)
+
+## Verification
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cd desktop && npm ci --ignore-scripts && npm run typecheck && npm run lint && npm test
+```
+
+Host integration tests that need a running ClamAV are marked `#[ignore]` and run with `cargo test --locked -- --ignored --test-threads=1`.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
