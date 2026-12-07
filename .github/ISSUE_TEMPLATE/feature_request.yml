@@ -1,0 +1,11 @@
+name: Feature request
+description: Suggest an improvement
+labels: [enhancement]
+body:
+  - type: textarea
+    attributes: {label: "Problem you want solved"}
+    validations: {required: true}
+  - type: textarea
+    attributes: {label: "Proposed behaviour (read-only by default; say how host changes would be confirmed)"}
+  - type: textarea
+    attributes: {label: "Alternatives considered"}

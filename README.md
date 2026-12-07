@@ -2,8 +2,8 @@
 
 A lightweight, local-first endpoint security, privacy monitoring, and system diagnostics suite for Linux, built with Rust and Tauri.
 
-> **Status: 0.7.0 (release candidate; not yet deployed or released), developed and verified on a single Fedora 44 / Hyprland (Wayland) workstation.**
-> SENTINEL is an observation and triage tool. It does not provide complete protection, it cannot detect every compromise, and a clean result is not proof that a system is free of malware. See [Known limitations](docs/KNOWN_LIMITATIONS.md) and the [threat model](docs/THREAT_MODEL.md).
+> **Status: 0.7.0 (release candidate), developed and verified on a single Fedora 44 / Hyprland (Wayland) workstation.**
+> SENTINEL is an observation and triage tool. It does not provide complete protection, it cannot detect every compromise, and a clean result is not proof that a system is free of malware. See Known limitations and the threat model.
 
 ## What it does
 
@@ -36,7 +36,7 @@ target/release/sentinel incidents list # investigation workflow (see docs/INVEST
 target/release/sentinel dashboard     # terminal UI
 ```
 
-Requirements, installation, the optional services and uninstall steps are in [docs/INSTALL.md](docs/INSTALL.md). Every command is listed in [docs/CLI.md](docs/CLI.md).
+Requirements, installation, the optional services and uninstall steps are in docs/INSTALL.md. Every command is listed in docs/CLI.md.
 
 ## Screenshots
 
@@ -48,16 +48,18 @@ Screenshots are rendered from the project's Playwright test fixtures (synthetic 
 
 ## Documentation
 
-- [Architecture](docs/ARCHITECTURE.md)
-- [Incident investigation](docs/INVESTIGATION.md) and [data schemas](docs/EVIDENCE_SCHEMA.md)
-- [Threat model](docs/THREAT_MODEL.md)
-- [Installation and uninstall](docs/INSTALL.md)
-- [CLI reference](docs/CLI.md)
-- [Benchmarks](docs/BENCHMARKS.md)
-- [Known limitations](docs/KNOWN_LIMITATIONS.md)
-- [Roadmap](docs/ROADMAP.md)
-- [Operations notes (Fedora, partly Indonesian)](docs/OPERATIONS.md) and [portability plan](docs/PORTABILITY.md)
-- [Changelog](CHANGELOG.md), [Security policy](SECURITY.md), [Contributing](CONTRIBUTING.md)
+The detailed documents named below (architecture, investigation design, data schemas, threat model, installation, CLI reference, benchmarks, known limitations, roadmap, changelog, security policy and contribution guide) are maintained in the project's development tree and are not part of this repository checkout.
+
+- Architecture
+- Incident investigation and data schemas
+- Threat model
+- Installation and uninstall
+- CLI reference
+- Benchmarks
+- Known limitations
+- Roadmap
+- Operations notes (Fedora, partly Indonesian) and portability plan
+- Changelog, Security policy, Contributing
 
 ## Verification
 

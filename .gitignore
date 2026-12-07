@@ -41,3 +41,7 @@ id_ed25519*
 .vscode/
 rollback-*/
 sentinel-backups/
+
+# Documentation other than README.md is kept outside this repository
+*.md
+!README.md

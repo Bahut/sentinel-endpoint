@@ -1,0 +1,19 @@
+name: Bug report
+description: Something does not work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Do not paste credentials, full logs, quarantine data or personal paths. Report vulnerabilities privately through GitHub's private vulnerability reporting."
+  - type: input
+    attributes: {label: "Version (`sentinel --version`)"}
+    validations: {required: true}
+  - type: input
+    attributes: {label: "Distribution, desktop and session type"}
+  - type: textarea
+    attributes: {label: "What happened, and what did you expect?"}
+    validations: {required: true}
+  - type: textarea
+    attributes: {label: "Steps to reproduce"}
+  - type: textarea
+    attributes: {label: "Relevant redacted output (`sentinel doctor`, `sentinel status`)"}
