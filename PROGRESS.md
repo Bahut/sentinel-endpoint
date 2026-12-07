@@ -205,3 +205,14 @@ Selama beban scan, penghitung `/proc` mencatat sekitar 19,09 MB baca dan 9,38 MB
 ## Tertunda
 
 - Uji dengan perangkat USB fisik, pengamatan screen share Wayland langsung, dan uji boot/login ulang. Unit diagnostik tingkat sistem belum diaktifkan; Tauri ditunda.
+
+## 0.6.0 — finalisasi, deployment dan baseline produksi
+
+- **Pembersihan host (atas persetujuan pengguna):** Ollama (layanan, biner, pustaka, drop-in, akun, model ±6,2 GB pengguna dan data layanan), 9router dan OmniRoute dihapus; konfigurasi OpenCode/Hermes/LibreChat dipindahkan ke provider terautentikasi langsung. Cadangan konfigurasi ber-checksum (mode 0600) disimpan di luar repo. Port Docker LibreChat/admin-panel/Open Notebook dibatasi ke 127.0.0.1 (volume dan data utuh). Ruang `/home` bebas naik dari 53 GB ke 73 GB (`df` aktual).
+- **Fitur:** `sentinel audit` dan halaman GUI Audit (bukti, risiko, batas deteksi, rekomendasi; tanpa remediasi otomatis); cakupan integrity diperluas (executable bin pengguna dan `/usr/local`, unit systemd, Compose berupa hash saja, symlink induk dikanonisasi).
+- **Gerbang rilis (build final 0.6.0):** fmt, Clippy workspace dan GUI, 67 tes pustaka, 3 tes integrasi antivirus host + tes deferral CPU (`--ignored`), `cargo audit` (0 kerentanan; peringatan `chrono` RUSTSEC-2026-0543 tidak dikompilasi di Linux), `npm audit` 0, typecheck, lint, 3 tes Playwright (fixture, bukan Tauri native).
+- **Benchmark A/B kolektor:** 4 ronde per biner, terpasang 0,68% vs kandidat 0,71% CPU (selisih dalam derau). RSS kolektor 5,8–6,2 MiB.
+- **Deployment:** CLI+GUI (backup `rollback-before-0.6.0-final.*`) lalu sampler sistem lewat `deploy-sampler.sh` (hash tertanam, staging milik root, rollback terverifikasi, uji harness). Konteks `usr_t`; timer, timer dan layanan antivirus/firewall host aktif; EICAR diisolasi dan dipulihkan byte-identik; telemetri iGPU ada di berkas pengguna dan jurnal sistem.
+- **Baseline produksi:** dibuat atas persetujuan pengguna dari inventaris yang ditinjau (659 entri, mode 0600, di luar repo, tanpa nilai kredensial). Baseline adalah **kondisi teramati, bukan bukti sistem bebas malware**; executable pihak ketiga tercatat tetapi tidak terverifikasi keasliannya. Lima entri tidak terbaca tanpa root (`/etc/shadow`, `/etc/sudoers`, `/etc/ssh/sshd_config`, dan dua yang belum teridentifikasi) = celah cakupan.
+- **Audit repositori:** 76 commit dipindai untuk pola kunci/token/kunci privat/berkas `.env`/blob besar: nol temuan. Ditemukan data pribadi di riwayat (nama pengguna dan jalur home di PROGRESS.md; identitas author commit). Working tree disanitasi; riwayat belum diubah; menunggu keputusan pengguna sebelum publikasi.
+- **Belum terverifikasi:** halaman Audit pada jendela Tauri native (otomasi navigasi Hyprland 0.56 tidak tersedia); picker folder GTK; "Pindai penuh home"; screen sharing/remote desktop nyata; popup notifikasi; soak GUI jangka panjang; CI GitHub Actions belum pernah dijalankan.
