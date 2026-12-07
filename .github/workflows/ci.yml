@@ -10,9 +10,10 @@ jobs:
     runs-on: ubuntu-latest
     container: fedora:latest
     steps:
-      - name: Install toolchain
-        run: dnf install -y git gcc rust cargo clippy rustfmt
-      - uses: actions/checkout@v4
+      - name: Install toolchain and runtime tools
+        # iproute provides /usr/bin/ss, which the network integration test (and `sentinel network`) execute.
+        run: dnf install -y git gcc rust cargo clippy rustfmt iproute
+      - uses: actions/checkout@v6
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
@@ -22,7 +23,7 @@ jobs:
     steps:
       - name: Install toolchain and GTK headers
         run: dnf install -y git gcc rust cargo clippy gtk3-devel webkit2gtk4.1-devel dbus-devel nodejs npm
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Build frontend assets
         working-directory: desktop
         run: npm ci --ignore-scripts && npm run build
@@ -35,8 +36,8 @@ jobs:
       run:
         working-directory: desktop
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: npm
@@ -50,7 +51,7 @@ jobs:
   rustsec:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - run: cargo install cargo-audit --locked
       - run: cargo audit
       - run: cd desktop/src-tauri && cargo audit
