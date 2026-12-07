@@ -138,22 +138,78 @@ fn roots() -> Vec<PathBuf> {
     roots
 }
 
-pub fn initialize(state: &Path) -> Result<Vec<String>> {
+/// Buat baseline persistensi. Baseline yang ada tidak pernah diganti diam-diam: `replace` mengarsipkan
+/// salinan lama ke `baseline-history/` (nama = waktu + awalan SHA-256, tanpa menimpa) sebelum mengganti.
+pub fn initialize(state: &Path, replace: bool) -> Result<Vec<String>> {
+    initialize_with(state, replace, roots())
+}
+
+fn initialize_with(state: &Path, replace: bool, roots: Vec<PathBuf>) -> Result<Vec<String>> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
     let path = state.join("baseline.json");
-    let (files, unavailable) = snapshot(roots());
+    let (files, unavailable) = snapshot(roots);
     if files.is_empty() {
         bail!("no accessible integrity paths");
     }
     let mut stage = tempfile::NamedTempFile::new_in(state)?;
     serde_json::to_writer(stage.as_file_mut(), &files)?;
     stage.as_file().sync_all()?;
-    stage
-        .persist_noclobber(&path)
-        .context("baseline already exists or cannot be saved")?;
-    Ok(vec![format!(
-        "Baseline created: {} visible entries; {unavailable} unavailable/truncated.",
+    let new_digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&files)?));
+    let mut archived = None;
+    if path.try_exists()? {
+        if !replace {
+            bail!(
+                "baseline sudah ada; tinjau perbedaan dengan `integrity check`, lalu gunakan `--replace --confirm` untuk menggantinya (salinan lama diarsipkan)"
+            );
+        }
+        let mut old = Vec::new();
+        host::private_file(&path)?
+            .take(64 * 1024 * 1024)
+            .read_to_end(&mut old)?;
+        let old_digest = format!("{:x}", Sha256::digest(&old));
+        let history = state.join("baseline-history");
+        host::private_dir(&history)?;
+        let name = history.join(format!("{}-{}.json", host::now(), &old_digest[..12]));
+        let mut copy = tempfile::NamedTempFile::new_in(&history)?;
+        std::io::Write::write_all(&mut copy, &old)?;
+        copy.as_file().sync_all()?;
+        copy.persist_noclobber(&name)
+            .context("arsip baseline tidak dapat dibuat; baseline lama dipertahankan")?;
+        fs::File::open(&history)?.sync_all()?;
+        archived = Some((name, old_digest));
+        stage.persist(&path)?;
+    } else {
+        stage
+            .persist_noclobber(&path)
+            .context("baseline already exists or cannot be saved")?;
+    }
+    fs::File::open(state)?.sync_all()?;
+    host::record(
+        state,
+        "events.jsonl",
+        serde_json::json!({
+            "category": if archived.is_some() { "integrity_baseline_replaced" } else { "integrity_baseline_created" },
+            "timestamp_epoch": host::now(), "entries": files.len(), "new_sha256": new_digest,
+            "previous_sha256": archived.as_ref().map(|(_, digest)| digest),
+        }),
+    )?;
+    let mut lines = vec![format!(
+        "Baseline {}: {} visible entries; {unavailable} unavailable/truncated.",
+        if archived.is_some() {
+            "diganti"
+        } else {
+            "created"
+        },
         files.len()
-    )])
+    )];
+    if let Some((name, _)) = archived {
+        lines.push(format!(
+            "Baseline lama diarsipkan di {}",
+            host::safe(&name.to_string_lossy())
+        ));
+    }
+    Ok(lines)
 }
 
 fn differences(before: &Baseline, after: &Baseline) -> Vec<(&'static str, String)> {
@@ -261,6 +317,44 @@ mod tests {
             differences(&base, &current)
                 .iter()
                 .any(|(kind, name)| *kind == "changed" && Path::new(name) == path)
+        );
+    }
+
+    #[test]
+    fn baseline_is_never_replaced_silently_and_replacement_is_archived() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        host::private_dir(&state).unwrap();
+        let home = tempfile::tempdir().unwrap();
+        fs::write(home.path().join(".profile"), "one").unwrap();
+        let roots = || vec![home.path().join(".profile")];
+        let created = initialize_with(&state, false, roots()).unwrap();
+        let first = fs::read(state.join("baseline.json")).unwrap();
+        assert!(created[0].contains("created"));
+        fs::write(home.path().join(".profile"), "two").unwrap();
+        assert!(initialize_with(&state, false, roots()).is_err());
+        assert_eq!(
+            fs::read(state.join("baseline.json")).unwrap(),
+            first,
+            "tanpa --replace baseline tetap"
+        );
+        let replaced = initialize(&state, true).unwrap();
+        match before {
+            Some(v) => unsafe { std::env::set_var("HOME", v) },
+            None => unsafe { std::env::remove_var("HOME") },
+        }
+        assert!(replaced[0].contains("diganti"));
+        let archive: Vec<_> = fs::read_dir(state.join("baseline-history"))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert_eq!(archive.len(), 1);
+        assert_eq!(fs::read(archive[0].path()).unwrap(), first);
+        assert_ne!(fs::read(state.join("baseline.json")).unwrap(), first);
+        let events = fs::read_to_string(state.join("events.jsonl")).unwrap();
+        assert!(
+            events.contains("integrity_baseline_created")
+                && events.contains("integrity_baseline_replaced")
         );
     }
 }

@@ -126,7 +126,13 @@ enum Quarantine {
 
 #[derive(Subcommand)]
 enum Integrity {
-    Baseline,
+    Baseline {
+        /// Ganti baseline yang ada (lama diarsipkan); wajib bersama --confirm.
+        #[arg(long)]
+        replace: bool,
+        #[arg(long)]
+        confirm: bool,
+    },
     Check,
 }
 
@@ -295,7 +301,12 @@ fn main() -> Result<()> {
         Action::Integrity { action } => {
             let state = host::state()?;
             match action {
-                Integrity::Baseline => integrity::initialize(&state)?,
+                Integrity::Baseline { replace, confirm } => {
+                    if replace && !confirm {
+                        anyhow::bail!("--replace memerlukan --confirm");
+                    }
+                    integrity::initialize(&state, replace)?
+                }
                 Integrity::Check => integrity::check(&state)?,
             }
         }
