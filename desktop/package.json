@@ -1,10 +1,12 @@
 {
   "name": "sentinel-desktop",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.6.0",
   "type": "module",
   "packageManager": "npm@10.9.8",
-  "engines": { "node": ">=22.12" },
+  "engines": {
+    "node": ">=22.12"
+  },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",

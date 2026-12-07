@@ -25,9 +25,9 @@ const views = [
   { page: "performance", data: {
     points: [1800000000, 1800000060].map((timestamp, index) => ({
       timestamp, cpu: index ? 25 : null, ram: 42, swap: null, disk_busy: null,
-      disk_mbps: null, temperature: null, cpu_temperature: null, nvme_temperature: null,
+      disk_mbps: null, temperature: null, cpu_temperature: null, nvme_temperature: null, gpu_busy: null, gpu_mhz: null,
     })),
-    battery: null, ac_online: null, gpu_runtime: null, rss: [], source: "fixture", limitation: null,
+    battery: null, ac_online: null, gpu_runtime: null, rss: [], source: "fixture", limitation: null, smart: [], smart_error: "fixture: SMART tidak tersedia",
   } },
   { page: "diagnostics", data: { report: ["Analisis boot sebelumnya", "Keterbatasan: suhu GPU tidak tersedia."], incidents: [] } },
   { page: "quarantine", data: [{
