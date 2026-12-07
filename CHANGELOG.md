@@ -1,5 +1,17 @@
 # Riwayat perubahan
 
+## 0.7.0 — Incident Investigation & Forensics (release candidate)
+
+- **Incidents.** A versioned incident model with separate severity and confidence, five lifecycle states, notes, resolution, limitations and recommended actions. Existing events are normalized into one representation (stable IDs, trusted timestamps only, malformed records rejected safely).
+- **Explainable correlation.** Deterministic rules link events by shared quarantine ID, SHA-256, file identity, path, and PID plus executable within one boot. Circumstantial links (same executable, integrity drift near a detection) are labelled as such and cap confidence. Guards refuse PID reuse, boot changes, untrusted timestamps and duplicates. Correlation never raises severity.
+- **Timeline.** Chronological, filterable and paginated, with the reason each event is linked.
+- **Evidence manager.** Metadata-only records (file, process, incident snapshot) with a SHA-256 manifest, atomic 0600 writes, symlink and hard-link refusal, bounded storage and explicit retention (`evidence prune --confirm`). Credential-looking files are never hashed.
+- **Investigation views.** Read-only process facts (including PID-reuse detection), detailed baseline comparison with package metadata, and a local listener inventory with change detection. No command lines, environments, memory reads, scans or traffic capture.
+- **Cases and reports.** Cases with notes and an audit history; JSON and self-contained HTML reports (escaped, no scripts or external resources) with optional redaction of user, home, host and IP addresses.
+- **CLI.** `incidents list|show|timeline|investigate|status|resolve|note|refresh|network`, `evidence list|show|collect|verify|prune`, `cases …`, `report generate|export`. `sentinel incidents` and `sentinel report --previous` keep their 0.6.0 behaviour.
+- **Desktop.** Investigation Center page (overview, filters, incident detail, timeline, process/network/integrity context, evidence, cases, report export) over nine new typed IPC actions; the Tauri capability set still exposes three commands.
+- **Not changed.** The collector, the antivirus path, the integrity baseline and the system sampler.
+
 ## 0.6.0 — Expanded Endpoint Protection and Privacy Monitoring
 
 - `monitor.conf` dan `sentinel config`: direktori tambahan (Documents, Desktop, pilihan pengguna), pengecualian, pemindaian cepat terjadwal yang sadar sumber daya; tanpa isolasi otomatis pada root tambahan. Heartbeat dan GUI menampilkan cakupan nyata.

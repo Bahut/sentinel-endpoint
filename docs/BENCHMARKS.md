@@ -1,5 +1,48 @@
 # Benchmarks
 
+Sections for 0.6.0 follow the 0.7.0 results.
+
+## 0.7.0 (investigation release candidate)
+
+Same machine and method as below. The collector code is unchanged in 0.7.0; the measurement checks that the larger binary and new library code did not add background cost.
+
+### Collector CPU (A/B, 3 alternating rounds)
+
+| Build | Rounds (self + children, % of one core) | Mean |
+|---|---|---|
+| Installed 0.6.0 | 0.700, 0.650, 0.742 | 0.697 |
+| 0.7.0 candidate | 0.641, 0.667, 0.767 | 0.692 |
+
+The difference (−0.005 point) is far smaller than the spread between rounds, so no change is claimed. The candidate was built before the version string was bumped from 0.6.0 to 0.7.0; the code is otherwise identical to the release candidate.
+
+### Cost of the investigation operations (release build, real 93-line event log, 0.7.0)
+
+| Operation | Wall time | Peak RSS |
+|---|---|---|
+| `incidents refresh` (first run, 15 incidents) | 0.05 s | 8 MiB |
+| `incidents refresh` / `list` (repeat) | 0.04 s | 9 MiB |
+| `incidents show` / `timeline` / `investigate` (one incident) | < 0.01 s | 4–5 MiB |
+| `incidents network` | 0.04 s | 5 MiB |
+| `evidence collect file` (`/usr/bin/ls`) | 0.11 s | 16 MiB |
+| `evidence collect process` | 0.06 s | 18 MiB |
+| `evidence verify`, `report export --format html` | < 0.01 s | 5 MiB |
+| `sentinel audit` (0.6.0 feature, reference) | 3.3 s | 5 MiB |
+
+These ran on a small log; they show that analysis is cheap at this scale, not how it behaves with hundreds of thousands of events. Analysis is capped at 5000 events per run by design. Timings below 10 ms are below the resolution of the measurement.
+
+### Desktop stability (native, 25 minutes)
+
+The release `sentinel-desktop` was started under Hyprland/Wayland with an isolated state directory, navigated to the Investigation Center, and an event line was appended every 30 s so that the file watcher reloaded the page view (which rebuilds incidents, process overview, listener inventory and baseline comparison) 50 times.
+
+| Metric (whole process tree, 3 processes) | Min | Max | Last |
+|---|---|---|---|
+| PSS | 266 MiB | 272 MiB | 270 MiB |
+| RSS | 423 MiB | 428 MiB | 427 MiB |
+
+Median PSS was 269 MiB in the first half and 270 MiB in the second. No monotonic growth appeared and the log stayed empty. This is a 25-minute observation of one page on one machine; it does not prove the absence of slow leaks. It is also not comparable with the 204 MiB PSS recorded in 0.6.0 (different page, different build, different load), and the 148 MiB figure quoted for 0.6.0 was the main process only, not the tree.
+
+## 0.6.0
+
 All numbers were measured on one machine (Fedora 44, Hyprland, Intel iGPU, NVMe) during the 0.6.0 release. They are small-sample results and are **not** a general performance claim. Raw runs are summarised below; nothing is extrapolated.
 
 ## Collector CPU (A/B)

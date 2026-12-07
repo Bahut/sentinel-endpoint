@@ -22,10 +22,39 @@
 | `integrity check` | Differences from the baseline (observations, not verdicts). | No |
 | `audit` | Security configuration audit with evidence, risk, detection limits and recommendation. | No |
 | `report [--previous]` / `diagnose [--previous]` | Evidence-based freeze/crash report for the current or previous boot. | No |
-| `incidents` | Confirmed, correlated and single-signal evidence. | No |
+| `incidents` | v0.6.0 evidence report: confirmed, correlated and single-signal evidence (unchanged). | No |
 | `logs` | Recent events. | No |
 | `sample [--emit] [--boot-report]` | One telemetry sample (used by the system timer). | No |
 | `config [watch <Documents\|Desktop\|/abs/path>] [exclude <path>] [quick <hours\|off>]` | View or edit `monitor.conf` (mode 0600). Extra directories are copy-only quarantine. System directories and symlinks are refused. | Writes config only |
+
+## Investigation commands (0.7.0)
+
+Analysis is local and read-only. Commands that record a decision (status, note, case, evidence) write only to SENTINEL's own state and append to `investigation-audit.jsonl`. Timestamps are shown in UTC.
+
+| Command | Purpose |
+|---|---|
+| `incidents list [--status S] [--severity MIN] [--source SRC] [--query TEXT] [--since 7d\|EPOCH] [--until …] [--all] [--limit N] [--offset N]` | Refresh and list incidents, newest first. Closed incidents are hidden unless `--all` or `--status` is given. |
+| `incidents show ID` | Summary, severity and confidence, why events are linked, limitations, recommended actions, notes. |
+| `incidents timeline ID [--source SRC] [--severity MIN] [--since …] [--until …] [--limit N] [--offset N]` | Chronological events with the reason each was linked. |
+| `incidents investigate ID` | Read-only deep dive: process facts, file state against the hash at detection time, integrity differences, network context. |
+| `incidents status ID new\|investigating\|resolved\|false-positive\|archived [--note T]` | Change status. |
+| `incidents resolve ID --note T [--false-positive]` | Close an incident; events are untouched. |
+| `incidents note ID TEXT` | Add an investigation note. |
+| `incidents refresh [--audit]` | Re-derive incidents; `--audit` also records the configuration audit findings so repeats can be recognised. |
+| `incidents network [--record]` | Listener inventory with scope and attribution; `--record` stores a snapshot for change detection. |
+| `evidence list` / `evidence show ID` | List records / print one record. |
+| `evidence collect file PATH [--incident ID]` | Metadata, SHA-256 (not for credential-looking paths) and baseline comparison. Contents are never copied. |
+| `evidence collect process PID [--incident ID]` | Read-only process facts (no command line, no environment). |
+| `evidence collect incident ID` | Snapshot of an incident's timeline and explanations. |
+| `evidence verify [ID]` | Recompute record hashes against the manifest; exits non-zero on any problem. |
+| `evidence prune [--older-than-days N] --confirm` | Delete old records that no open case or incident references. |
+| `cases list` / `cases show ID` | Browse cases. |
+| `cases create TITLE` · `cases add CASE INCIDENT` · `cases evidence CASE EVIDENCE` · `cases note CASE TEXT` | Build a case. |
+| `cases status CASE STATUS [--note T]` · `cases resolve CASE --note T` · `cases archive CASE` | Close a case. Incidents and evidence are kept. |
+| `report generate CASE` | Plain-text summary. |
+| `report export CASE [--format json\|html] [--redact] [--output FILE]` | Write a report. `--redact` replaces the user name, home path, host name and IP addresses. Existing files are never overwritten; files are created with mode 0600. Without `--output` the report goes to stdout. |
+
+`sentinel report --previous` keeps its v0.6.0 meaning (boot diagnostics). Details: [INVESTIGATION.md](INVESTIGATION.md), [EVIDENCE_SCHEMA.md](EVIDENCE_SCHEMA.md).
 
 ## `sentinel audit` output
 

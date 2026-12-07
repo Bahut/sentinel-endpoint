@@ -2,13 +2,14 @@
 
 Candidates only. None of this is scheduled or promised, and 0.7.0 has not been started.
 
-## Verification debt from 0.6.0
-- Native Tauri end-to-end tests (a WebDriver or accessibility-driven harness), including the Audit page.
+## Verification debt
+- A repeatable native Tauri test harness (the 0.7.0 checks used Hyprland key dispatch plus OCR by hand); notes, confirmation dialogs, save dialogs and evidence collection are still unverified natively.
 - Test with real remote-desktop and screen-sharing software on Wayland.
 - Long-duration soak of collector and GUI.
 - Identify the remaining unreadable baseline entries by running a privileged, read-only inventory once.
 
 ## Product
+- Investigation: a USB device inventory source; boot ID in recorded events (removes the telemetry-based inference); optional signed evidence manifests; time-range pagination in the GUI.
 - Audit: optional firewalld-aware reachability evaluation for exposed ports.
 - Audit: user-defined allow-lists with a justification, stored beside the baseline.
 - Baseline: per-entry notes ("verified against vendor checksum") so third-party executables can move from *observed* to *verified*.

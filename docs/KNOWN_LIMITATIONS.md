@@ -4,7 +4,7 @@ These are the gaps recorded at the 0.6.0 release. Anything not listed as verifie
 
 ## Verification gaps
 
-- **Native GUI coverage is partial.** The GUI was built and launched natively on Fedora 44 / Hyprland (Wayland), and earlier releases had all nine original pages opened with real data. For 0.6.0 the new **Audit page was only exercised in a browser with synthetic fixtures** (Playwright). Automated navigation of the native window was not possible on Hyprland 0.56. Playwright fixtures are not native Tauri tests.
+- **Native GUI coverage is partial.** On Fedora 44 / Hyprland 0.56 (Wayland), the built `sentinel-desktop` was driven with real key events (Hyprland's `send_shortcut` dispatcher) and checked by screenshot and OCR with an isolated state directory. Verified natively in 0.7.0: the **Audit page** (real host findings) and the **Investigation Center** (incident list, severity and confidence distributions, incident detail with correlation explanations), and the **"refresh analysis" action through the real IPC** (it returned the analysis summary). **Not verified natively:** typing notes, the native confirmation dialogs for closing incidents and cases, the native save dialog for report export, case creation, and evidence collection from the GUI. Those paths are covered by Rust unit and integration tests and by Playwright fixtures only. Playwright fixtures are not native Tauri tests. OCR of screenshots is a coarse check, not a visual regression test.
 - GTK directory-picker dialogs cannot be automated; the directory scan path is covered by Rust integration tests only.
 - "Scan full home" was not run end to end.
 - Live Wayland screen sharing and real remote-desktop software were not tested; those indicators are therefore unverified against real tools.
@@ -40,3 +40,20 @@ These are the gaps recorded at the 0.6.0 release. Anything not listed as verifie
 - The collector runs as the desktop user and relies on the user's `systemd --user` session.
 - Quarantine of watched directories other than the isolate directory is copy-only by design: the original file remains and may still be executed.
 - The system sampler must be installed by an administrator; SENTINEL never escalates privileges.
+
+## Investigation (0.7.0)
+
+- **Correlation is conservative and bounded.** It analyses the newest 4096 lines of the event log (plus 2048 observation lines) and at most 5000 events per run. Older history is not re-read; incidents already stored keep their own timeline copy (up to 60 events).
+- **Boot identity is inferred.** Events carry no boot ID, so boots are derived from `boot_id` in `telemetry*.jsonl`. Where telemetry does not cover a timestamp, PID-based links are downgraded to circumstantial or refused.
+- **No USB inventory source exists yet**, so `usb` events cannot be correlated. Unknown event categories are kept as `unsupported`.
+- **Process investigation sees what the user may see.** Root-owned or other users' processes, kernel threads and exited processes yield partial data. Command lines and environments are deliberately not collected.
+- **PID reuse detection depends on timestamps.** It compares the process start time with the observation time; clock changes can defeat it.
+- **Evidence is not signed.** The manifest detects accidental or unsophisticated changes to a record. It does not defend against a same-user attacker who rewrites a record and its manifest entry, and it makes no claim of forensic admissibility.
+- **Reports are not signed** and, unless `--redact` is used, contain local paths, user and host names. Redaction is pattern-based (known user, home, host name, IPv4/IPv6 literals) and cannot find every personal detail inside free text.
+- **Network investigation is a local socket inventory.** It does not evaluate firewall reachability, and root-owned or `docker-proxy` listeners are unattributed.
+- **The GUI shows the 150 newest/open incidents** and processes without hashing (to stay responsive); the CLI (`incidents list`, `incidents investigate`) provides the full view.
+- **GUI text is Indonesian**; the CLI and documentation are English.
+
+## Carried over unchanged from 0.6.0
+
+These were **not** addressed in 0.7.0 and must not be assumed resolved: five baseline entries unreadable without root, partial NVMe SMART data (no error log or wear details), no telemetry from the `nouveau` discrete GPU, and the privacy / remote-desktop indicator limits (metadata only; not proof of recording; untested with real remote-desktop software and Wayland screen sharing).

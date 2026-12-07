@@ -735,4 +735,62 @@ mod tests {
         assert_eq!(incident.category, "configuration_risk");
         assert_eq!(incident.severity, Severity::High);
     }
+
+    fn bare(id: usize, status: Status) -> Incident {
+        Incident {
+            id: format!("inc-{id:08x}"),
+            created: NOW,
+            updated: NOW,
+            first_observed: Some(NOW - id as u64),
+            last_observed: Some(NOW - id as u64),
+            category: "other".into(),
+            severity: Severity::Low,
+            confidence: Confidence::Signal,
+            status,
+            summary: "s".into(),
+            event_ids: vec![format!("ev-{id}")],
+            events_total: 1,
+            timeline: vec![],
+            evidence_refs: vec![],
+            explanations: vec![],
+            limitations: vec![],
+            recommended: vec![],
+            notes: vec![],
+            resolution: None,
+        }
+    }
+
+    #[test]
+    fn the_store_is_bounded_by_dropping_only_closed_incidents_and_never_open_ones() {
+        let dir = state();
+        let closed = IncidentStore {
+            schema_version: model::SCHEMA_VERSION,
+            incidents: (0..MAX_INCIDENTS + 5)
+                .map(|i| bare(i, Status::Resolved))
+                .collect(),
+        };
+        save(dir.path(), &closed).unwrap();
+        let report = refresh(dir.path(), NOW).unwrap();
+        assert_eq!(report.total, MAX_INCIDENTS);
+        let audit = host::history(dir.path(), AUDIT_FILE).unwrap().join("\n");
+        assert_eq!(
+            audit.matches("incident_dropped").count(),
+            5,
+            "every removal is audited"
+        );
+        let open = IncidentStore {
+            schema_version: model::SCHEMA_VERSION,
+            incidents: (0..MAX_INCIDENTS + 1)
+                .map(|i| bare(i, Status::New))
+                .collect(),
+        };
+        save(dir.path(), &open).unwrap();
+        let error = refresh(dir.path(), NOW).unwrap_err().to_string();
+        assert!(error.contains("resolve or archive"), "{error}");
+        assert_eq!(
+            load(dir.path()).unwrap().incidents.len(),
+            MAX_INCIDENTS + 1,
+            "open incidents are never discarded"
+        );
+    }
 }

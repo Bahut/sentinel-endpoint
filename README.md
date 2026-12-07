@@ -2,7 +2,7 @@
 
 A lightweight, local-first endpoint security, privacy monitoring, and system diagnostics suite for Linux, built with Rust and Tauri.
 
-> **Status: 0.6.0, developed and verified on a single Fedora 44 / Hyprland (Wayland) workstation.**
+> **Status: 0.7.0 (release candidate; not yet deployed or released), developed and verified on a single Fedora 44 / Hyprland (Wayland) workstation.**
 > SENTINEL is an observation and triage tool. It does not provide complete protection, it cannot detect every compromise, and a clean result is not proof that a system is free of malware. See [Known limitations](docs/KNOWN_LIMITATIONS.md) and the [threat model](docs/THREAT_MODEL.md).
 
 ## What it does
@@ -14,6 +14,7 @@ A lightweight, local-first endpoint security, privacy monitoring, and system dia
 | Privacy monitoring | Observes processes holding camera or audio devices and PipeWire links, with an attribution confidence level. Remote-desktop and screen-recorder indicators are metadata only and are **not** proof of active recording. No sensor content is ever read. |
 | Integrity baseline | SHA-256, mode, ownership and symlink targets for persistence locations, executables in user and `/usr/local` bin directories, systemd units, startup scripts and Docker Compose files (contents are never stored). A baseline is an *observed state*, never proof of a clean system. It is never replaced silently and never auto-accepts changes. |
 | Security configuration audit | Read-only checks for exposed ports, Docker published ports, unauthenticated local HTTP, world-writable files and libraries, `PATH` and `LD_LIBRARY_PATH` hijack risks, redundant startup entries, suspicious persistence patterns, missing service executables, unsafe credential-file permissions and privileged group membership. Every finding carries evidence, a risk level, detection limits and a recommendation. Nothing is remediated automatically. |
+| Incident investigation | Local, read-only investigation: events are normalized and correlated by deterministic rules into incidents with separate severity and confidence, a timeline, and an explanation for every link. Process, file, integrity and network context on demand; metadata-only evidence with a SHA-256 manifest; cases and redactable JSON/HTML reports. Nothing is deleted, accepted or acted on automatically. |
 | Diagnostics | Evidence-based freeze/crash reports, CPU/RAM/disk/temperature/PSI telemetry, NVMe SMART (read-only through udisks2) and Intel iGPU telemetry. |
 | Interfaces | A Rust CLI, a Ratatui terminal dashboard, and a Tauri 2 desktop GUI (React, TypeScript) that reuses the same Rust backend. |
 
@@ -31,6 +32,7 @@ cargo build --release --locked
 target/release/sentinel doctor        # dependency and permission check
 target/release/sentinel status
 target/release/sentinel audit         # read-only security configuration audit
+target/release/sentinel incidents list # investigation workflow (see docs/INVESTIGATION.md)
 target/release/sentinel dashboard     # terminal UI
 ```
 
@@ -46,6 +48,7 @@ Screenshots are rendered from the project's Playwright test fixtures (synthetic 
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md)
+- [Incident investigation](docs/INVESTIGATION.md) and [data schemas](docs/EVIDENCE_SCHEMA.md)
 - [Threat model](docs/THREAT_MODEL.md)
 - [Installation and uninstall](docs/INSTALL.md)
 - [CLI reference](docs/CLI.md)

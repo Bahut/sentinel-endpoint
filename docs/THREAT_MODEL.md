@@ -36,6 +36,18 @@ SENTINEL is a single-user desktop tool. This document states what it tries to he
 - No outbound network connections for analysis. (The configuration audit connects only to `127.0.0.1` listeners on this host to test for unauthenticated HTTP.)
 - No silent baseline replacement; replacement archives the old baseline and needs `--replace --confirm`.
 
+## Investigation data (0.7.0)
+
+Incidents, cases, evidence records and reports are derived from events SENTINEL already recorded. They inherit the same trust boundary: a process running as the same user can edit these files. What the design adds:
+
+- **Tamper evidence for evidence.** Each evidence record is hashed in a manifest; `evidence verify` reports modified, missing and unlisted records. The manifest itself is not signed, so someone who can rewrite both a record and its manifest entry can go undetected.
+- **Untrusted text.** Event contents (paths, signature names, process findings) can be attacker-influenced. They are stripped of control characters and length-bounded at normalization, HTML-escaped in reports, and rendered as text in the GUI. Reports declare a content-security policy that forbids scripts and network access.
+- **No credential collection.** Process investigation never reads command lines, environments or memory. File evidence is metadata; files whose names look like credentials are not even hashed.
+- **No unintended actions.** Investigation never terminates processes, edits baselines, quarantines files, or changes firewall rules. Closing an incident or case from the GUI needs a native confirmation.
+- **Resource bounds.** Analysis, storage, evidence and notes have fixed limits, so a flood of events cannot exhaust memory or disk through this feature.
+
+Correlation is deliberately conservative. A missed link is preferred to a false one, because a false link can mislead an investigation.
+
 ## Residual risks and non-goals
 
 - **Same-user tampering.** A process running as you can edit state files, the user binary, and user units. The integrity baseline can reveal changes to monitored paths, but only if the check itself still runs unmodified.
