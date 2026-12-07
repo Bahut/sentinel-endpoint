@@ -28,6 +28,7 @@ sentinel quarantine restore <id> <new-destination> --confirm
 sentinel quarantine delete <id> --confirm
 sentinel integrity baseline
 sentinel integrity check
+sentinel audit        # audit konfigurasi keamanan, baca saja
 sentinel logs
 sentinel monitor
 ```

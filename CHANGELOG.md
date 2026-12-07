@@ -8,6 +8,8 @@
 - Diagnostik: SMART NVMe read-only via udisks2 dan telemetri iGPU Intel.
 - GUI: kelola cakupan, pemindaian penuh home, tampilan keyakinan, SMART dan iGPU; argumen IPC varian tanpa data kini ditolak bila ada field tambahan.
 - Dokumen arsitektur portabilitas (`docs/PORTABILITY.md`); tidak ada kode Windows.
+- `sentinel audit` dan halaman GUI Audit: audit konfigurasi keamanan baca-saja (port terbuka dan publikasi Docker, HTTP lokal tanpa kredensial, berkas dapat ditulis dunia/grup asing, risiko PATH dan LD_LIBRARY_PATH, startup redundan, pola persistensi, izin berkas kredensial, keanggotaan grup, perbedaan baseline). Tiap temuan memuat bukti, tingkat risiko, batas deteksi, dan saran; tidak ada remediasi otomatis dan tidak ada klaim malware.
+- Baseline integritas diperluas: executable `~/.local/bin`, `~/.cargo/bin`, `~/bin`, `~/.npm-global/bin`, `/usr/local/bin`, pustaka Ollama, executable unit systemd, dan hash/izin/pemilik berkas Docker Compose (isi tidak disimpan). Hash besar di-cache per (ukuran, inode, ctime) agar pemeriksaan berkala murah.
 
 ## 0.5.0 — Modern Desktop GUI
 
