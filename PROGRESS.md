@@ -2,6 +2,30 @@
 
 Direktori proyek: `~/sentinel`. Rustup stable tersedia di `~/.cargo/bin`.
 
+## v0.6.0 — Expanded Endpoint Protection and Privacy Monitoring (kandidat; BELUM dipasang, BELUM di-tag)
+
+Terpasang di host tetap: kolektor/CLI v0.4.0 dan GUI v0.5.0 (tidak diubah). Kandidat 0.6.0 dibangun di `target/release/sentinel` dan `desktop/src-tauri/target/release/sentinel-desktop`.
+
+**Phase 1 — cakupan antivirus (diverifikasi live pada kolektor sementara + clamd nyata):** `monitor.conf`/`sentinel config`; root dinamis dimuat ≤15 d; deteksi event pada root baru memberi salinan karantina dan **berkas asli tetap ada**; pengecualian aktif; pemindaian cepat (berkas ≤7 hari, kedalaman ≤3, maks. 64) menemukan EICAR lama yang tidak pernah memicu event; 0 celah cakupan. Gerbang sumber daya (beban <0,6/CPU, PSI CPU <20%, AC atau baterai ≥40%) diuji sebagai fungsi murni; gerbang ini tidak dijalankan di bawah beban nyata. Direktori sistem, symlink, dan state ditolak (tes). Dedup/anti-loop memakai antrean dan cache yang sudah ada serta pengecualian state. Pemindaian penuh manual: tombol GUI "Pindai penuh home" (hanya salinan karantina); batas 600 s/entri yang ada membuatnya ditandai tidak lengkap bila terpotong; **tombol ini belum dijalankan end-to-end**.
+
+**Phase 2 — privasi:** keyakinan atribusi (high/medium/low), nama proses, indikator remote desktop dan perekam layar (metadata, bukan bukti). Diverifikasi dengan perangkat nyata: deskriptor kamera `/dev/video0` dan mikrofon `/dev/snd/pcmC0D0c` dibuka tanpa membaca data → atribusi PID/exe, keyakinan high, dua peristiwa tercatat oleh kolektor terpasang dan `notify-send` ke `swaync` tanpa error (munculnya popup tidak diamati). Parser indikator remote diuji dengan fixture; **tidak ada perangkat lunak remote desktop nyata yang diuji**. Screen sharing Wayland live: **tidak diverifikasi** (butuh interaksi portal). Respons tetap hanya hentikan proses dengan akses perangkat langsung + konfirmasi.
+
+**Phase 3 — insiden:** klasifikasi terkonfirmasi/berkorelasi/sinyal tunggal; korelasi SSH↔drift persistensi dan tanda tangan↔drift (fixture); jalur persistensi diperluas (profile.d, rc shell, hypr, environment.d, udev, dll.); deteksi drift diuji pada HOME sementara. **Temuan: state produksi belum memiliki `baseline.json`, sehingga perubahan persistensi belum terpantau di host ini** sampai baseline dibuat atas persetujuan Anda.
+
+**Phase 4 — GUI:** aksi baru diuji native pada state sementara (tambah Documents/Desktop, matikan/aktifkan pemindaian cepat; regresi file picker, scan EICAR, pulihkan, batal/hapus, tepercaya, ekspor). **Picker folder GTK tidak dapat diotomasi** (tombol Select tetap nonaktif dengan ketikan nyata, Enter/Tab/KP_Enter, dan seleksi sidebar) — tidak terverifikasi otomatis; jalur scan direktori dicakup tes integrasi Rust. Pengetatan IPC: varian tanpa data (`trust`, `watch_pick`, `exclude_pick`) kini menolak field tambahan (sebelumnya diabaikan diam-diam). Soak GUI 35 menit dengan navigasi tiap 60 s: PSS 204 MiB awal, plateau ±214 MiB, akhir 199 MiB; 3 proses (+2 proses anak sementara saat pembacaan sistem); lonjakan 235/343 MiB bertepatan dengan proses anak. Tidak ada tren kebocoran monoton dalam 35 menit (tidak membuktikan nihil kebocoran jangka panjang). A/B env WebKit (`DISABLE_DMABUF_RENDERER`/`DISABLE_COMPOSITING_MODE`, 2 putaran): variansi besar, `no_dmabuf` ≈ −10% PSS dengan risiko jalur render, `no_compositing` tak konsisten — **tidak diadopsi**. Menutup GUI tidak mengubah kolektor (diverifikasi sebelumnya pada v0.5.0).
+
+**Phase 5 — perangkat keras:** USB fisik (perangkat wearable, 24,9 MB, dipasang read-only lewat udisksctl): kolektor terpasang menambah mount lepas (`removable=1`), 98 berkas diantrekan, pemindaian berjalan, 0 celah; drive dilepas kembali. Kamera/mikrofon: lihat Phase 2. SMART NVMe read-only lewat udisks2 (tanpa sudo): peringatan kritis tidak ada, self-test success; data tersimpan, tanpa persentase keausan/log error. `smartctl` langsung tetap butuh izin perangkat (tidak dipakai). iGPU Intel i915: frekuensi aktual dan RC6 dibaca; utilisasi turunan perkiraan. dGPU nouveau tersuspensi tanpa utilisasi/VRAM/suhu; driver tidak diganti.
+
+**Phase 6:** `docs/PORTABILITY.md` (klasifikasi modul, trait, kebutuhan backend Windows, mode read-only komputer publik). Tidak ada kode Windows dan pemisahan modul belum dilakukan.
+
+**Gerbang rilis:** fmt, Clippy (CLI dan crate Tauri semua fitur), 49 tes unit + 1 tes jaringan, 3 integrasi antivirus host (EICAR), 2 tes IPC Tauri, 3 tes Playwright, typecheck, lint, build frontend lulus; `npm audit` 0 kerentanan; RustSec kedua lockfile 0 kerentanan (peringatan `chrono` tidak dipelihara tetap tidak dikompilasi). Satu kegagalan sekali `scan::tests::restores_exact_bytes…` terlihat saat pengembangan dan tidak terulang dalam ≥6 putaran berikutnya; penyebabnya belum ditemukan (flake belum dijelaskan).
+
+**Benchmark kolektor 0.6.0** (kolektor sementara, proteksi host tetap aktif; CPU = % satu inti): idle 120 s 0,90%; 12 file × 1 MiB dalam 98 s, 12 scan, 0,90% (clamd 3,04%, clamonacc 0,45%); soak 902 s 0,83% dengan 3 scan terjadwal; RSS 5,7→5,8 MiB, 7 FD, 0 celah, tanpa restart layanan, state tumbuh 47 KB dalam soak. Dibanding v0.4.0 (0,63–0,71%) kenaikan ±0,2 poin, kemungkinan dari muat konfigurasi dan pemeriksaan remote desktop (`ss` + `/proc`) tiap 15 detik; penyebab tidak diisolasi. GUI idle 3 proses PSS ±200–215 MiB (v0.5.0: 231 MiB).
+
+**Tindakan tidak sengaja yang dipulihkan:** saat menguji drift persistensi saya sempat menambahkan satu baris ke `~/.bashrc_custom` asli, lalu mengembalikannya byte demi byte (722 B); hanya mtime berubah. Pengujian selanjutnya memakai HOME sementara.
+
+**Menunggu persetujuan:** deployment kolektor+CLI+GUI 0.6.0 ke akun pengguna dengan cadangan rollback v0.4.0/v0.5.0, pembuatan baseline persistensi, dan (opsional, sudo) pembaruan sampler sistem agar sampel timer memuat metrik iGPU.
+
 ## Rilis v0.5.0 — Modern Desktop GUI (terpasang tingkat pengguna, 7 Desember 2026)
 
 **Terpasang tanpa sudo; layanan proteksi v0.4.0 tidak diubah** (`sentinel.service` PID 46205 tanpa restart, layanan antivirus dan firewall host tetap aktif).
