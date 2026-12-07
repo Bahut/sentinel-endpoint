@@ -5,4 +5,5 @@
 pub mod correlate;
 pub mod model;
 pub mod normalize;
+pub mod process;
 pub mod store;

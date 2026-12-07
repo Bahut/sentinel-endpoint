@@ -525,6 +525,182 @@ pub fn check(state: &Path) -> Result<Vec<String>> {
     Ok(lines)
 }
 
+/// One side of a baseline comparison, trimmed to what an investigator needs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct View {
+    pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
+    /// SHA-256 for files, `link:<target>` for symlinks, `None` for directories and unhashed entries.
+    pub content: Option<String>,
+}
+
+impl From<&FileState> for View {
+    fn from(state: &FileState) -> Self {
+        Self {
+            mode: state.mode,
+            uid: state.uid,
+            gid: state.gid,
+            content: state.content.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Difference {
+    pub path: String,
+    /// `new`, `changed` or `missing`.
+    pub kind: &'static str,
+    /// Which attributes differ: `hash`, `permissions`, `ownership`, `symlink target`, `file type`, ...
+    pub changes: Vec<&'static str>,
+    pub before: Option<View>,
+    pub after: Option<View>,
+    pub package: Option<String>,
+    pub assessment: &'static str,
+    /// Earlier integrity checks that already listed this path.
+    pub seen_before: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Investigation {
+    pub differences: Vec<Difference>,
+    pub total: usize,
+    pub unavailable: usize,
+}
+
+/// Attribute-level description of how two states of the same path differ.
+fn describe_change(before: &FileState, after: &FileState) -> Vec<&'static str> {
+    let mut changes = Vec::new();
+    let link = |s: &FileState| s.content.as_deref().is_some_and(|c| c.starts_with("link:"));
+    if before.mode & libc::S_IFMT != after.mode & libc::S_IFMT {
+        // Hashes and permission bits are not comparable across types (a symlink is always 0777).
+        changes.push("file type");
+        if (before.uid, before.gid) != (after.uid, after.gid) {
+            changes.push("ownership");
+        }
+        return changes;
+    }
+    match (link(before), link(after)) {
+        (true, true) if before.content != after.content => changes.push("symlink target"),
+        (false, false) if before.content != after.content => changes.push("hash"),
+        _ => (),
+    }
+    if before.mode & 0o7777 != after.mode & 0o7777 {
+        changes.push("permissions");
+    }
+    if (before.uid, before.gid) != (after.uid, after.gid) {
+        changes.push("ownership");
+    }
+    changes
+}
+
+fn package_of(path: &str) -> Option<String> {
+    if !(path.starts_with("/etc/") || path.starts_with("/usr/")) {
+        return None;
+    }
+    let text = host::text(
+        "/usr/bin/rpm",
+        &[
+            "-qf",
+            "--queryformat",
+            "%{NAME}-%{VERSION}-%{RELEASE}\\n",
+            "--",
+            path,
+        ],
+        2,
+    )
+    .ok()?;
+    text.lines()
+        .next()
+        .filter(|l| !l.is_empty())
+        .map(host::safe)
+}
+
+/// Compare the baseline with the current state in detail. Read-only: the baseline is never changed.
+pub fn investigate(state: &Path) -> Result<Investigation> {
+    let path = state.join("baseline.json");
+    let before: Baseline = serde_json::from_reader(
+        scan::open_regular(&path, 8 * 1024 * 1024)
+            .context("no readable baseline; run sentinel integrity baseline")?,
+    )?;
+    let (after, unavailable) = snapshot(roots(), Some(&before));
+    let changes = differences(&before, &after);
+    let total = changes.len();
+    let history: Vec<String> = host::history_tail(state, "events.jsonl", 2048).unwrap_or_default();
+    let past: Vec<serde_json::Value> = history
+        .iter()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v["category"] == "integrity_check")
+        .collect();
+    let mut rpm_checks = 0;
+    let mut out = Vec::new();
+    for (kind, name) in changes.into_iter().take(200) {
+        let (old, new) = (before.get(&name), after.get(&name));
+        let mut attrs = match (old, new) {
+            (Some(a), Some(b)) => describe_change(a, b),
+            (Some(a), None) => {
+                let mut v = vec!["missing"];
+                if a.mode & 0o111 != 0 && a.mode & libc::S_IFMT == libc::S_IFREG {
+                    v.push("executable removed");
+                }
+                v
+            }
+            _ => vec!["new entry"],
+        };
+        attrs.dedup();
+        let mut package = None;
+        let mut assessment = "unexplained: no package metadata was consulted for this path";
+        if rpm_checks < 40 && (name.starts_with("/etc/") || name.starts_with("/usr/")) {
+            rpm_checks += 1;
+            package = package_of(&name);
+            assessment = match (new, package.is_some()) {
+                (Some(current), true) => {
+                    let format = "[%{FILENAMES}\\t%{FILEDIGESTS}\\t%{FILEMODES:octal}\\t%{FILEUSERNAME}\\t%{FILEGROUPNAME}\\n]";
+                    if host::text(
+                        "/usr/bin/rpm",
+                        &["-qf", "--queryformat", format, "--", &name],
+                        2,
+                    )
+                    .is_ok_and(|o| rpm_matches(&o, &name, current))
+                    {
+                        "consistent with installed package metadata (likely a package update)"
+                    } else {
+                        "package-owned file differs from the package; may be a local edit or an unexplained change"
+                    }
+                }
+                (None, true) => "package-owned file is missing",
+                _ => "unexplained: no installed package owns this path",
+            };
+        }
+        let seen_before = past
+            .iter()
+            .filter(|v| {
+                v["evidence"].as_array().is_some_and(|a| {
+                    a.iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .any(|l| l.split(" | ").nth(1) == Some(name.as_str()))
+                })
+            })
+            .count()
+            .saturating_sub(1);
+        out.push(Difference {
+            path: host::safe(&name),
+            kind,
+            changes: attrs,
+            before: old.map(View::from),
+            after: new.map(View::from),
+            package,
+            assessment,
+            seen_before,
+        });
+    }
+    Ok(Investigation {
+        differences: out,
+        total,
+        unavailable,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -704,5 +880,40 @@ ExecStart=fumon\n";
         );
         let json = serde_json::to_string(&base).unwrap();
         assert!(!json.contains("TOP-SECRET") && !json.contains("API_KEY"));
+    }
+
+    #[test]
+    fn describe_change_names_each_attribute_and_distinguishes_links_from_files() {
+        let file = |content: &str, mode: u32, uid: u32| FileState {
+            mode: libc::S_IFREG | mode,
+            uid,
+            gid: 0,
+            content: Some(content.into()),
+            ident: None,
+        };
+        let link = |target: &str| FileState {
+            mode: libc::S_IFLNK | 0o777,
+            uid: 0,
+            gid: 0,
+            content: Some(format!("link:{target}")),
+            ident: None,
+        };
+        assert_eq!(
+            describe_change(&file("a", 0o755, 0), &file("b", 0o755, 0)),
+            ["hash"]
+        );
+        assert_eq!(
+            describe_change(&file("a", 0o755, 0), &file("a", 0o777, 1000)),
+            ["permissions", "ownership"]
+        );
+        assert_eq!(
+            describe_change(&link("/usr/bin/x"), &link("/tmp/x")),
+            ["symlink target"]
+        );
+        assert_eq!(
+            describe_change(&file("a", 0o755, 0), &link("/tmp/x")),
+            ["file type"]
+        );
+        assert!(describe_change(&file("a", 0o755, 0), &file("a", 0o755, 0)).is_empty());
     }
 }

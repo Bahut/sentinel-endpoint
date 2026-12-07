@@ -129,9 +129,9 @@ pub fn docker_publish(cmdline: &str) -> Option<(String, u16, String)> {
     ))
 }
 
-type Published = Vec<(String, u16, String)>;
+pub(crate) type Published = Vec<(String, u16, String)>;
 
-fn process_names() -> (BTreeMap<u64, String>, Published, usize) {
+pub(crate) fn process_names() -> (BTreeMap<u64, String>, Published, usize) {
     let mut sockets = BTreeMap::new();
     let mut docker = Vec::new();
     let mut unreadable = 0;
