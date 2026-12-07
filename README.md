@@ -43,6 +43,7 @@ Requirements, installation, the optional services and uninstall steps are in [do
 Screenshots are rendered from the project's Playwright test fixtures (synthetic data) in a browser; they are **not** captures of a real host or of the native window. The GUI text is currently Indonesian. All pages are in [docs/screenshots](docs/screenshots).
 
 ![Audit page](docs/screenshots/audit.png)
+![Investigation Center](docs/screenshots/investigasi.png)
 ![Antivirus page](docs/screenshots/antivirus.png)
 
 ## Documentation
