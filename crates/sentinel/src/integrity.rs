@@ -313,7 +313,7 @@ fn roots() -> Vec<Scope> {
         .map(|p| Scope::tree(PathBuf::from(p)))
         .collect::<Vec<_>>();
     roots.push(Scope::exec(PathBuf::from("/usr/local/bin"), 1));
-    roots.push(Scope::exec(PathBuf::from("/usr/local/lib/ollama"), 2));
+    roots.push(Scope::exec(PathBuf::from("/usr/local/lib/ollama"), 4));
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
         roots.extend(
             [
@@ -345,7 +345,7 @@ fn roots() -> Vec<Scope> {
                 (".cargo/bin", 1),
                 ("bin", 1),
                 (".npm-global/bin", 1),
-                (".local/lib/ollama", 3),
+                (".local/lib/ollama", 4),
             ]
             .map(|(path, depth)| Scope::exec(home.join(path), depth)),
         );
@@ -360,6 +360,28 @@ fn roots() -> Vec<Scope> {
             big: false,
             follow: false,
         }));
+    }
+    // Akar yang berupa symlink ke direktori (mis. dotfiles) tidak diikuti oleh walkdir; pindai juga targetnya.
+    let linked = roots
+        .iter()
+        .filter(|scope| fs::symlink_metadata(&scope.path).is_ok_and(|m| m.is_symlink()))
+        .filter_map(|scope| {
+            let target = fs::canonicalize(&scope.path).ok()?;
+            target.is_dir().then(|| Scope {
+                path: target,
+                ..scope.clone()
+            })
+        })
+        .collect::<Vec<_>>();
+    roots.extend(linked);
+    // Pembukaan aman menolak symlink pada komponen induk; ganti induk dengan jalur kanonik.
+    for scope in &mut roots {
+        if let (Some(parent), Some(name)) = (scope.path.parent(), scope.path.file_name())
+            && let Ok(real) = fs::canonicalize(parent)
+            && real != parent
+        {
+            scope.path = real.join(name);
+        }
     }
     roots
 }
