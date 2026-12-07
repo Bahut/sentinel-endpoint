@@ -1,7 +1,8 @@
-use crate::{host, network};
+use crate::host;
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use serde_json::Value;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -260,54 +261,99 @@ fn remote_port(port: u16) -> bool {
     matches!(port, 3389 | 5800 | 5900..=5910 | 5938 | 7070 | 21115..=21119 | 47984..=47990)
 }
 
-fn port_of(endpoint: &str) -> Option<u16> {
-    endpoint.rsplit_once(':')?.1.parse().ok()
+struct NetSock {
+    proto: &'static str,
+    state: u8,
+    local: (IpAddr, u16),
+    peer: (IpAddr, u16),
+    inode: u64,
 }
 
-fn ss_pid(line: &str) -> Option<u32> {
-    line.split("pid=")
-        .nth(1)?
-        .split(|c: char| !c.is_ascii_digit())
-        .next()?
-        .parse()
-        .ok()
+fn proc_net_addr(text: &str) -> Option<(IpAddr, u16)> {
+    let (address, port) = text.split_once(':')?;
+    let port = u16::from_str_radix(port, 16).ok()?;
+    // Kernel mencetak setiap kata 32-bit dalam urutan host (little-endian pada x86).
+    let word = |chunk: &str| u32::from_str_radix(chunk, 16).ok().map(u32::swap_bytes);
+    let ip = match address.len() {
+        8 => IpAddr::from(Ipv4Addr::from(word(address)?)),
+        32 => {
+            let mut bytes = [0_u8; 16];
+            for (i, out) in bytes.chunks_mut(4).enumerate() {
+                out.copy_from_slice(&word(&address[i * 8..i * 8 + 8])?.to_be_bytes());
+            }
+            IpAddr::from(Ipv6Addr::from(bytes))
+        }
+        _ => return None,
+    };
+    Some((ip.to_canonical(), port))
 }
 
-/// Indikator remote desktop dari baris `ss`; hanya metadata soket, isi lalu lintas tidak diperiksa.
-fn remote_sockets(text: &str, resolve: &dyn Fn(u32) -> Option<PathBuf>) -> BTreeSet<Observation> {
+fn parse_proc_net(text: &str, proto: &'static str) -> Vec<NetSock> {
+    text.lines()
+        .skip(1)
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            Some(NetSock {
+                proto,
+                local: proc_net_addr(fields.get(1)?)?,
+                peer: proc_net_addr(fields.get(2)?)?,
+                state: u8::from_str_radix(fields.get(3)?, 16).ok()?,
+                inode: fields.get(9)?.parse().ok()?,
+            })
+        })
+        .collect()
+}
+
+fn pid_of_inode(inode: u64) -> Option<u32> {
+    let wanted = format!("socket:[{inode}]");
+    fs::read_dir("/proc").ok()?.flatten().find_map(|entry| {
+        let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
+        fs::read_dir(entry.path().join("fd"))
+            .ok()?
+            .flatten()
+            .any(|fd| {
+                fs::read_link(fd.path())
+                    .is_ok_and(|target| target.as_os_str().as_encoded_bytes() == wanted.as_bytes())
+            })
+            .then_some(pid)
+    })
+}
+
+/// Indikator remote desktop dari tabel soket kernel; hanya metadata, isi lalu lintas tidak diperiksa.
+fn remote_sockets(
+    socks: &[NetSock],
+    resolve: &dyn Fn(u64) -> Option<u32>,
+) -> BTreeSet<Observation> {
+    const TCP_ESTABLISHED: u8 = 0x01;
+    const TCP_LISTEN: u8 = 0x0A;
+    const UDP_UNCONNECTED: u8 = 0x07;
     let mut out = BTreeSet::new();
-    for line in text.lines() {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        let (Some(&proto), Some(&state), Some(&local), Some(&peer)) =
-            (fields.first(), fields.get(1), fields.get(4), fields.get(5))
-        else {
-            continue;
-        };
-        let Some(_) = port_of(local).filter(|p| remote_port(*p)) else {
-            continue;
-        };
-        let pid = ss_pid(line);
-        let loopback =
-            |endpoint: &str| network::address(endpoint).is_some_and(|ip| ip.is_loopback());
-        let (kind, evidence, confidence): (&'static str, &'static str, &'static str) = match state {
-            "LISTEN" | "UNCONN" if !loopback(local) => (
+    for sock in socks.iter().filter(|s| remote_port(s.local.1)) {
+        let (kind, evidence, confidence): (&'static str, &'static str, &'static str) = match (
+            sock.proto, sock.state,
+        ) {
+            ("tcp", TCP_LISTEN) | ("udp", UDP_UNCONNECTED) if !sock.local.0.is_loopback() => (
                 "remote desktop listener",
                 "listener on a remote-desktop port reachable beyond loopback; no evidence of an active session",
                 "medium",
             ),
-            "ESTAB" if proto == "tcp" && !loopback(peer) => (
+            ("tcp", TCP_ESTABLISHED) if !sock.peer.0.is_loopback() => (
                 "possible active remote session",
                 "established connection on a remote-desktop port from a non-loopback peer; traffic is not inspected",
                 "high",
             ),
             _ => continue,
         };
+        let pid = resolve(sock.inode);
         out.insert(Observation {
             kind,
             evidence,
             pid,
-            executable: pid.and_then(resolve),
-            source: host::safe(&format!("{proto} {local} <-> {peer}")),
+            executable: pid.and_then(executable),
+            source: host::safe(&format!(
+                "{} {}:{} <-> {}:{}",
+                sock.proto, sock.local.0, sock.local.1, sock.peer.0, sock.peer.1
+            )),
             application_label: None,
             confidence,
             comm: pid.and_then(comm),
@@ -361,9 +407,17 @@ fn named_processes(root: &Path) -> BTreeSet<Observation> {
 
 fn remote_access() -> BTreeSet<Observation> {
     let mut out = named_processes(Path::new("/proc"));
-    if let Ok(text) = network::sockets() {
-        out.extend(remote_sockets(&text, &executable));
-    }
+    let socks: Vec<NetSock> = [
+        ("/proc/net/tcp", "tcp"),
+        ("/proc/net/tcp6", "tcp"),
+        ("/proc/net/udp", "udp"),
+        ("/proc/net/udp6", "udp"),
+    ]
+    .into_iter()
+    .filter_map(|(path, proto)| Some(parse_proc_net(&fs::read_to_string(path).ok()?, proto)))
+    .flatten()
+    .collect();
+    out.extend(remote_sockets(&socks, &pid_of_inode));
     out
 }
 
@@ -650,14 +704,35 @@ pub fn stop(state: &Path, pid: u32, expected: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
+    const TCP: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 00000000:0D3D 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 7001 1 0
+   1: 0100007F:170C 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 7002 1 0
+   2: 0201A8C0:170C 097100CB:C350 01 00000000:00000000 00:00000000 00000000  1000        0 7003 1 0
+   3: 0100007F:170C 0100007F:C351 01 00000000:00000000 00:00000000 00000000  1000        0 7004 1 0
+   4: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 7005 1 0
+";
+
+    #[test]
+    fn proc_net_parsing_handles_ipv4_ipv6_and_v4_mapped_addresses() {
+        let socks = parse_proc_net(TCP, "tcp");
+        assert_eq!(socks.len(), 5);
+        assert_eq!(socks[1].local, ("127.0.0.1".parse().unwrap(), 5900));
+        assert_eq!(socks[2].local, ("192.168.1.2".parse().unwrap(), 5900));
+        assert_eq!(socks[2].peer, ("203.0.113.9".parse().unwrap(), 50000));
+        let v6 = "h\n 0: 00000000000000000000000001000000:170C 00000000000000000000000000000000:0000 0A 0:0 0:0 0 0 0 9 1\n 1: 0000000000000000FFFF00000201A8C0:170C 0000000000000000FFFF0000097100CB:C350 01 0:0 0:0 0 0 0 10 1\n";
+        let socks = parse_proc_net(v6, "tcp");
+        assert_eq!(socks[0].local, ("::1".parse().unwrap(), 5900));
+        assert_eq!(socks[1].local, ("192.168.1.2".parse().unwrap(), 5900));
+        assert_eq!(socks[1].peer.0, "203.0.113.9".parse::<IpAddr>().unwrap());
+    }
+
     #[test]
     fn remote_indicators_distinguish_listener_from_established_peer_and_ignore_loopback() {
-        let text = "tcp LISTEN 0 4 0.0.0.0:3389 0.0.0.0:* users:((\"xrdp\",pid=77,fd=11))\n\
-tcp LISTEN 0 4 127.0.0.1:5900 0.0.0.0:*\n\
-tcp ESTAB 0 0 192.168.1.2:5900 203.0.113.9:50000 users:((\"x11vnc\",pid=88,fd=5))\n\
-tcp ESTAB 0 0 127.0.0.1:5900 127.0.0.1:50000\n\
-tcp LISTEN 0 4 0.0.0.0:8080 0.0.0.0:*\n";
-        let found = remote_sockets(text, &|pid| Some(PathBuf::from(format!("/usr/bin/p{pid}"))));
+        let found = remote_sockets(&parse_proc_net(TCP, "tcp"), &|inode| match inode {
+            7001 => Some(77),
+            7003 => Some(88),
+            _ => None,
+        });
         let kinds: Vec<_> = found
             .iter()
             .map(|o| (o.kind, o.confidence, o.pid))
