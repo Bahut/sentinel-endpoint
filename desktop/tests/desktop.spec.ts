@@ -86,6 +86,9 @@ test("all ten views, missing metrics, and responsive navigation", async ({page})
     await nav(page, name);
     await expect(page.getByRole("heading", {name, level: 1})).toBeFocused();
     await expect(page.getByRole("heading", {name: title, level: 2})).toBeVisible();
+    // Documentation only: synthetic fixture data, never a real host.
+    const shots = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env.SENTINEL_SHOT_DIR;
+    if (shots) await page.screenshot({path: `${shots}/${name.toLowerCase().replace(/ /g, "-")}.png`});
   }
   await page.setViewportSize({width: 360, height: 720});
   await nav(page, "Performa");
