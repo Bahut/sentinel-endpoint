@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 /// Hard bound on events considered in one run.
 pub const MAX_EVENTS: usize = 5000;
 pub const MAX_TIMELINE: usize = 60;
+const MAX_EXPLANATIONS: usize = 24;
 const SAME_FILE_WINDOW: u64 = 86_400;
 const PID_WINDOW_KNOWN_BOOT: u64 = 3_600;
 const PID_WINDOW_UNKNOWN_BOOT: u64 = 600;
@@ -133,7 +134,13 @@ fn boots_relation(boots: &BootMap, a: &NormEvent, b: &NormEvent) -> Option<bool>
 }
 
 fn is_worthy(event: &NormEvent, repeated: &HashSet<String>) -> bool {
-    event.severity >= Severity::Medium
+    // Resource-usage events are diagnostics, not security observations: only severe ones qualify.
+    let threshold = if event.source == Source::Health {
+        Severity::High
+    } else {
+        Severity::Medium
+    };
+    event.severity >= threshold
         || event.source == Source::Antivirus
         || event
             .entities
@@ -399,18 +406,20 @@ pub fn correlate(raw: Vec<NormEvent>, boots: &BootMap) -> Output {
             continue;
         }
         let set: BTreeSet<usize> = members.iter().copied().collect();
-        let mut by_rule: BTreeMap<&'static str, (LinkKind, String, BTreeSet<String>)> =
+        // One explanation per distinct (rule, text): different quarantine IDs or paths stay separate.
+        let mut by_rule: BTreeMap<(&'static str, String), (LinkKind, BTreeSet<String>)> =
             BTreeMap::new();
         for edge in edges.iter().filter(|e| set.contains(&e.a)) {
             let entry = by_rule
-                .entry(edge.rule)
-                .or_insert_with(|| (edge.kind, edge.text.clone(), BTreeSet::new()));
-            entry.2.insert(events[edge.a].id.clone());
-            entry.2.insert(events[edge.b].id.clone());
+                .entry((edge.rule, edge.text.clone()))
+                .or_insert_with(|| (edge.kind, BTreeSet::new()));
+            entry.1.insert(events[edge.a].id.clone());
+            entry.1.insert(events[edge.b].id.clone());
         }
         let explanations = by_rule
             .into_iter()
-            .map(|(rule, (kind, text, ids))| Explanation {
+            .take(MAX_EXPLANATIONS)
+            .map(|((rule, text), (kind, ids))| Explanation {
                 rule: rule.to_owned(),
                 kind,
                 text,
@@ -707,7 +716,7 @@ mod tests {
         let b = ev(
             "b",
             Some(T + 5),
-            Source::Health,
+            Source::Network,
             Severity::Medium,
             Entities::default(),
         );
@@ -938,6 +947,22 @@ mod tests {
             build_incident(&one, &one.drafts[0], 1).id,
             build_incident(&two, &two.drafts[0], 2).id,
             "input order must not change the ID"
+        );
+    }
+
+    #[test]
+    fn moderate_performance_events_are_diagnostics_not_incidents() {
+        let health = |id: &str, sev| ev(id, Some(T), Source::Health, sev, Entities::default());
+        assert!(
+            correlate(vec![health("a", Severity::Medium)], &boots())
+                .drafts
+                .is_empty()
+        );
+        assert_eq!(
+            correlate(vec![health("b", Severity::High)], &boots())
+                .drafts
+                .len(),
+            1
         );
     }
 
