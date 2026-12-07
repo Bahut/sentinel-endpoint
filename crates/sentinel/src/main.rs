@@ -1,8 +1,8 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use sentinel::{
-    config, dashboard, diagnosis, health, host, incidents, integrity, network, privacy, scan,
-    service, status,
+    audit, config, dashboard, diagnosis, health, host, incidents, integrity, network, privacy,
+    scan, service, status,
 };
 
 #[derive(Parser)]
@@ -80,6 +80,8 @@ enum Action {
         #[command(subcommand)]
         action: Integrity,
     },
+    /// Audit konfigurasi keamanan (baca saja): port, izin, PATH, startup, integritas.
+    Audit,
     Diagnose {
         #[arg(long)]
         previous: bool,
@@ -298,6 +300,7 @@ fn main() -> Result<()> {
                 &exclude,
             );
         }
+        Action::Audit => audit::render(&audit::run(&host::state()?)),
         Action::Integrity { action } => {
             let state = host::state()?;
             match action {
