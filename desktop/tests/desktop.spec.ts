@@ -22,6 +22,10 @@ const views = [
     sockets: ["tcp LISTEN 0 16 127.0.0.1:4000 0.0.0.0:*", "tcp ESTAB 0 0 127.0.0.1:4000 127.0.0.1:4001"],
     socket_error: null, evidence: ["Fixture: tidak ada insiden."],
   } },
+  { page: "audit", data: {
+    notice: "Temuan adalah observasi konfigurasi, bukan bukti malware.", checked: ["port terbuka"],
+    findings: [{ id: "fixture", risk: "medium" as const, title: "Fixture temuan", evidence: ["bukti fixture"], limitation: "batas fixture", recommendation: "saran fixture" }],
+  } },
   { page: "performance", data: {
     points: [1800000000, 1800000060].map((timestamp, index) => ({
       timestamp, cpu: index ? 25 : null, ram: 42, swap: null, disk_busy: null,
@@ -69,13 +73,13 @@ async function fixture(page: Page) {
 
 const nav = (page: Page, name: string) => page.getByRole("navigation").getByRole("button", {name, exact: true}).click();
 
-test("all nine views, missing metrics, and responsive navigation", async ({page}) => {
+test("all ten views, missing metrics, and responsive navigation", async ({page}) => {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   await fixture(page);
   await expect(page.getByText("Kolektor terputus").first()).toBeVisible();
   for (const [name, title] of [
-    ["Antivirus", "Pemindaian manual"], ["Privasi", "Akses yang terlihat"], ["Jaringan", "Port listen"],
+    ["Antivirus", "Pemindaian manual"], ["Privasi", "Akses yang terlihat"], ["Jaringan", "Port listen"], ["Audit", "Temuan konfigurasi"],
     ["Performa", "Pemakaian sumber daya"], ["Diagnostik", "Laporan boot sebelumnya"],
     ["Karantina", "Berkas dalam karantina"], ["Log peristiwa", "Log peristiwa"], ["Pengaturan", "Preferensi GUI"],
   ] as const) {

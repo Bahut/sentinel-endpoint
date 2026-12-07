@@ -121,3 +121,24 @@ export function EventsPage({ rows, action, busy }: { rows: EventRow[]; action: R
       <EventList rows={filtered} empty="Tidak ada peristiwa yang cocok." />}
   </Section>;
 }
+
+const riskLabel = { high: "Tinggi", medium: "Sedang", low: "Rendah", info: "Info" } as const;
+const riskClass = { high: "critical", medium: "warning", low: "", info: "" } as const;
+
+export function AuditPage({ data }: { data: Extract<View, {page: "audit"}>["data"] }) {
+  return <>
+    <p className="notice">{data.notice}</p>
+    <Section title="Temuan konfigurasi" detail={`${data.findings.length} temuan · Baca saja, tanpa perbaikan otomatis`}>
+      {data.findings.length ? <ul className="data-list">{data.findings.map(finding => <li key={finding.id}>
+        <div>
+          <strong>{finding.title}</strong>
+          <span className={`severity ${riskClass[finding.risk]}`}>{riskLabel[finding.risk]}</span>
+          <Lines lines={finding.evidence} />
+          <p><b>Batas deteksi:</b> {finding.limitation}</p>
+          <p><b>Saran:</b> {finding.recommendation}</p>
+        </div>
+      </li>)}</ul> : <Empty>Tidak ada temuan pada pemeriksaan ini. Itu bukan jaminan keamanan.</Empty>}
+    </Section>
+    <Section title="Pemeriksaan yang dijalankan"><ul className="data-list">{data.checked.map(item => <li key={item}>{item}</li>)}</ul></Section>
+  </>;
+}

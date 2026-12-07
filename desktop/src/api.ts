@@ -43,6 +43,11 @@ export type Quarantine = {
   id: string; signature: string | null; sha256: string | null; source: string | null;
   timestamp: number | null; bytes: number | null; disposition: string;
 };
+export type AuditFinding = {
+  id: string; risk: "high" | "medium" | "low" | "info"; title: string;
+  evidence: string[]; limitation: string; recommendation: string;
+};
+export type AuditReport = { findings: AuditFinding[]; checked: string[]; notice: string };
 type Views = {
   overview: {
     protection: Protection; privacy: PrivacySnapshot; performance: Performance | null;
@@ -51,6 +56,7 @@ type Views = {
   antivirus: { protection: Protection; history: EventRow[]; monitor: MonitorConfig };
   privacy: { snapshot: PrivacySnapshot; trusted: string[]; history: EventRow[] };
   network: { sockets: string[] | null; socket_error: string | null; evidence: string[] };
+  audit: AuditReport;
   performance: Performance;
   diagnostics: { report: string[]; incidents: EventRow[] };
   quarantine: Quarantine[];

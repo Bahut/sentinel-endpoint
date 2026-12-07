@@ -4,13 +4,13 @@ import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   Activity, Archive, Bug, Camera, ClipboardList, FileSearch, Gauge, LayoutDashboard,
-  Network, RefreshCw, Settings, ShieldCheck,
+  ListChecks, Network, RefreshCw, Settings, ShieldCheck,
 } from "lucide-react";
 import { performAction, readView, scanTarget } from "./api";
 import type { Action, Page, ScanResult, ScanSummary, Target, View } from "./api";
 import { Empty, EventList, Lines, Section } from "./components";
 import { Antivirus, Overview, PerformancePage } from "./pages";
-import { EventsPage, NetworkPage, PrivacyPage, QuarantinePage, Trusted } from "./operations";
+import { AuditPage, EventsPage, NetworkPage, PrivacyPage, QuarantinePage, Trusted } from "./operations";
 import emblem from "../src-tauri/icons/icon.svg";
 import manifest from "../package.json";
 import "./style.css";
@@ -20,6 +20,7 @@ const nav = [
   { id: "antivirus", text: "Antivirus", info: "Pemindaian lokal, tanda tangan, dan cakupan ClamAV.", icon: ShieldCheck, group: "Proteksi" },
   { id: "privacy", text: "Privasi", info: "Akses kamera, audio, dan layar yang dapat diamati.", icon: Camera, group: "Proteksi" },
   { id: "network", text: "Jaringan", info: "Socket, listener, atribusi proses, dan bukti insiden lokal.", icon: Network, group: "Proteksi" },
+  { id: "audit", text: "Audit", info: "Konfigurasi keamanan: port, izin, PATH, startup, dan integritas. Baca saja.", icon: ListChecks, group: "Proteksi" },
   { id: "performance", text: "Performa", info: "Telemetri nyata dari kolektor sesi dan sampler sistem.", icon: Gauge, group: "Sistem" },
   { id: "diagnostics", text: "Diagnostik", info: "Bukti boot sebelumnya, hipotesis, serta batas diagnosis.", icon: Activity, group: "Sistem" },
   { id: "quarantine", text: "Karantina", info: "Berkas yang disimpan beserta identitas dan tindakan pemulihan.", icon: Archive, group: "Catatan" },
@@ -157,6 +158,7 @@ function App() {
       case "antivirus": return <Antivirus data={view.data} busy={busy} progress={progress} result={result} start={start} action={action} />;
       case "privacy": return <PrivacyPage data={view.data} action={action} busy={busy} />;
       case "network": return <NetworkPage data={view.data} action={action} busy={busy} />;
+      case "audit": return <AuditPage data={view.data} />;
       case "performance": return <PerformancePage data={view.data} />;
       case "diagnostics": return <>
         <Section title="Laporan boot sebelumnya" detail="Hipotesis berperingkat, korelasi, dan keterbatasan dari backend Rust">

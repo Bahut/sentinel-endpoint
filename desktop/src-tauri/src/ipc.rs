@@ -1,5 +1,7 @@
 use anyhow::{Context, Result, bail};
-use sentinel::{config, desktop, diagnosis, host, incidents, network, privacy, scan, status};
+use sentinel::{
+    audit, config, desktop, diagnosis, host, incidents, network, privacy, scan, status,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     net::IpAddr,
@@ -32,6 +34,7 @@ pub enum Page {
     Antivirus,
     Privacy,
     Network,
+    Audit,
     Performance,
     Diagnostics,
     Quarantine,
@@ -64,6 +67,7 @@ pub enum View {
         socket_error: Option<String>,
         evidence: Vec<String>,
     },
+    Audit(audit::Report),
     Performance(desktop::Performance),
     Diagnostics {
         report: Vec<String>,
@@ -100,6 +104,7 @@ fn load_view(state: &Path, page: Page) -> Result<View> {
                 .collect(),
         },
         Page::Privacy => View::Privacy(desktop::privacy(state)?),
+        Page::Audit => View::Audit(audit::run(state)),
         Page::Network => {
             let (sockets, socket_error) = match network::sockets() {
                 Ok(value) => (
