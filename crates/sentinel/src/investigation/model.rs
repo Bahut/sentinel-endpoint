@@ -114,6 +114,23 @@ pub struct Resolution {
     pub text: String,
 }
 
+/// One event as shown on an incident timeline. A copy is stored so the timeline survives log rotation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimelineEvent {
+    pub id: String,
+    pub ts: Option<u64>,
+    pub source: Source,
+    pub category: String,
+    pub severity: Severity,
+    pub confidence: Confidence,
+    pub summary: String,
+    #[serde(default)]
+    pub flags: Vec<String>,
+    /// Why this event is part of the incident (empty for the seed event).
+    #[serde(default)]
+    pub why: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Incident {
     pub id: String,
@@ -129,6 +146,12 @@ pub struct Incident {
     pub summary: String,
     #[serde(default)]
     pub event_ids: Vec<String>,
+    /// Total events seen; `timeline` is capped.
+    #[serde(default)]
+    pub events_total: u32,
+    #[serde(default)]
+    pub timeline: Vec<TimelineEvent>,
+    /// Evidence manager record IDs attached to this incident.
     #[serde(default)]
     pub evidence_refs: Vec<String>,
     #[serde(default)]
