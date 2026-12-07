@@ -338,11 +338,7 @@ mod tests {
             first,
             "tanpa --replace baseline tetap"
         );
-        let replaced = initialize(&state, true).unwrap();
-        match before {
-            Some(v) => unsafe { std::env::set_var("HOME", v) },
-            None => unsafe { std::env::remove_var("HOME") },
-        }
+        let replaced = initialize_with(&state, true, roots()).unwrap();
         assert!(replaced[0].contains("diganti"));
         let archive: Vec<_> = fs::read_dir(state.join("baseline-history"))
             .unwrap()
