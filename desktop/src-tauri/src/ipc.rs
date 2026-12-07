@@ -50,6 +50,7 @@ pub struct Overview {
 
 #[derive(Serialize)]
 #[serde(tag = "page", content = "data", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)] // satu nilai sesaat per respons IPC; boxing menambah kode tanpa manfaat
 pub enum View {
     Overview(Box<Overview>),
     Antivirus {
@@ -184,7 +185,7 @@ pub enum Action {
         zone: String,
         seconds: u32,
     },
-    Trust,
+    Trust {},
     Untrust {
         executable: PathBuf,
     },
@@ -194,11 +195,11 @@ pub enum Action {
     WatchStandard {
         name: String,
     },
-    WatchPick,
+    WatchPick {},
     WatchRemove {
         path: PathBuf,
     },
-    ExcludePick,
+    ExcludePick {},
     ExcludeRemove {
         path: PathBuf,
     },
@@ -322,7 +323,7 @@ fn action(window: &WebviewWindow, state: &Path, request: Action) -> Result<Optio
             }
             network::firewall(state, ip, &zone, seconds)?
         }
-        Action::Trust => {
+        Action::Trust {} => {
             let target = selected(
                 window
                     .dialog()
@@ -364,27 +365,63 @@ fn action(window: &WebviewWindow, state: &Path, request: Action) -> Result<Optio
         Action::WatchStandard { name } => {
             let path = config::standard_dir(&name)?;
             config::set_watch(state, &path, true)?;
-            format!("{} ditambahkan ke pemantauan; kolektor memuatnya dalam ≤15 detik.", path.display())
+            format!(
+                "{} ditambahkan ke pemantauan; kolektor memuatnya dalam ≤15 detik.",
+                path.display()
+            )
         }
-        Action::WatchPick => {
-            let target = selected(window.dialog().file().set_parent(window)
-                .set_title("Pilih direktori untuk dipantau").blocking_pick_folder())?;
-            let Some(target) = target else { return Ok(None); };
+        Action::WatchPick {} => {
+            let target = selected(
+                window
+                    .dialog()
+                    .file()
+                    .set_parent(window)
+                    .set_title("Pilih direktori untuk dipantau")
+                    .blocking_pick_folder(),
+            )?;
+            let Some(target) = target else {
+                return Ok(None);
+            };
             config::set_watch(state, &target, true)?;
-            format!("{} ditambahkan ke pemantauan (salinan karantina saja, tanpa isolasi otomatis).", target.display())
+            format!(
+                "{} ditambahkan ke pemantauan (salinan karantina saja, tanpa isolasi otomatis).",
+                target.display()
+            )
         }
         Action::WatchRemove { path } => {
-            if !confirm(window, "Hentikan pemantauan?", format!("Berkas baru di {} tidak lagi dipindai otomatis.", path.display())) {
+            if !confirm(
+                window,
+                "Hentikan pemantauan?",
+                format!(
+                    "Berkas baru di {} tidak lagi dipindai otomatis.",
+                    path.display()
+                ),
+            ) {
                 return Ok(None);
             }
             config::set_watch(state, &path, false)?;
             "Direktori dihapus dari pemantauan.".into()
         }
-        Action::ExcludePick => {
-            let target = selected(window.dialog().file().set_parent(window)
-                .set_title("Pilih jalur yang dikecualikan").blocking_pick_folder())?;
-            let Some(target) = target else { return Ok(None); };
-            if !confirm(window, "Kecualikan dari pemindaian?", format!("{}\nBerkas di jalur ini tidak akan dipindai otomatis.", target.display())) {
+        Action::ExcludePick {} => {
+            let target = selected(
+                window
+                    .dialog()
+                    .file()
+                    .set_parent(window)
+                    .set_title("Pilih jalur yang dikecualikan")
+                    .blocking_pick_folder(),
+            )?;
+            let Some(target) = target else {
+                return Ok(None);
+            };
+            if !confirm(
+                window,
+                "Kecualikan dari pemindaian?",
+                format!(
+                    "{}\nBerkas di jalur ini tidak akan dipindai otomatis.",
+                    target.display()
+                ),
+            ) {
                 return Ok(None);
             }
             config::set_exclude(state, &target, true)?;
@@ -396,7 +433,10 @@ fn action(window: &WebviewWindow, state: &Path, request: Action) -> Result<Optio
         }
         Action::QuickScan { hours } => {
             config::set_quick(state, hours)?;
-            match hours { Some(h) => format!("Pemindaian cepat setiap {h} jam saat sistem idle."), None => "Pemindaian cepat dimatikan.".into() }
+            match hours {
+                Some(h) => format!("Pemindaian cepat setiap {h} jam saat sistem idle."),
+                None => "Pemindaian cepat dimatikan.".into(),
+            }
         }
         Action::Export { filter } => {
             filter.validate()?;
@@ -511,6 +551,19 @@ mod tests {
         assert!(matches!(
             from_str::<Action>(r#"{"kind":"delete","id":"q-abcdef"}"#),
             Ok(Action::Delete { .. })
+        ));
+        for bad in [
+            r#"{"kind":"watch_standard","name":"Documents","extra":1}"#,
+            r#"{"kind":"watch_remove"}"#,
+            r#"{"kind":"quick_scan","hours":"x"}"#,
+            r#"{"kind":"watch_pick","path":"/etc"}"#,
+            r#"{"kind":"trust","path":"/bin/sh"}"#,
+        ] {
+            assert!(from_str::<Action>(bad).is_err(), "{bad}");
+        }
+        assert!(matches!(
+            from_str::<Action>(r#"{"kind":"quick_scan","hours":null}"#),
+            Ok(Action::QuickScan { hours: None })
         ));
         let capability: serde_json::Value =
             from_str(include_str!("../capabilities/main.json")).unwrap();
