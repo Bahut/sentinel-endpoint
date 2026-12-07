@@ -34,35 +34,90 @@ const ROOTS: &[&str] = &[
     "/etc/udev/rules.d",
 ];
 const MAX_FILE: u64 = 8 * 1024 * 1024;
+/// Batas untuk executable/pustaka besar (mis. biner CLI dan pustaka CUDA).
+const EXEC_MAX: u64 = 4 * 1024 * 1024 * 1024;
+const ENTRY_CAP: usize = 6000;
 
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 struct FileState {
     mode: u32,
     uid: u32,
     gid: u32,
     content: Option<String>,
+    /// (ukuran, inode, ctime, ctime_nsec) saat di-hash. Hanya cache agar pemeriksaan berkala tidak
+    /// menghash ulang berkas yang tidak berubah (ctime berubah pada setiap tulis/chmod/rename); tidak ikut perbandingan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ident: Option<(u64, u64, i64, i64)>,
+}
+
+impl PartialEq for FileState {
+    fn eq(&self, other: &Self) -> bool {
+        (self.mode, self.uid, self.gid, &self.content)
+            == (other.mode, other.uid, other.gid, &other.content)
+    }
+}
+impl Eq for FileState {}
+
+/// Satu akar pemantauan. `big` mengizinkan berkas besar; `follow` ikut mencatat target regular dari symlink.
+#[derive(Clone, Debug)]
+struct Scope {
+    path: PathBuf,
+    depth: usize,
+    big: bool,
+    follow: bool,
+}
+
+impl Scope {
+    fn tree(path: PathBuf) -> Self {
+        Self {
+            path,
+            depth: 8,
+            big: false,
+            follow: false,
+        }
+    }
+    fn exec(path: PathBuf, depth: usize) -> Self {
+        Self {
+            path,
+            depth,
+            big: true,
+            follow: true,
+        }
+    }
 }
 
 type Baseline = BTreeMap<String, FileState>;
 
-fn inspect(path: &Path) -> Result<FileState> {
+fn inspect(path: &Path, limit: u64, previous: Option<&FileState>) -> Result<FileState> {
     let metadata = fs::symlink_metadata(path)?;
+    let mut ident = None;
     let content = if metadata.is_symlink() {
         Some(format!("link:{}", fs::read_link(path)?.to_string_lossy()))
     } else if metadata.is_file() {
-        let file = scan::open_regular(path, MAX_FILE)?;
-        let before = file.metadata()?;
-        let mut bounded = (&file).take(MAX_FILE + 1);
-        let digest = scan::hash(&mut bounded)?;
-        let after = file.metadata()?;
-        if before.ino() != metadata.ino()
-            || before.dev() != metadata.dev()
-            || (before.ctime(), before.ctime_nsec()) != (after.ctime(), after.ctime_nsec())
-            || bounded.limit() == 0
-        {
-            bail!("file changed while hashing or exceeded size limit");
+        let now = (
+            metadata.len(),
+            metadata.ino(),
+            metadata.ctime(),
+            metadata.ctime_nsec(),
+        );
+        ident = Some(now);
+        if let Some(cached) = previous.filter(|p| p.ident == ident && p.content.is_some()) {
+            cached.content.clone()
+        } else {
+            let file = scan::open_regular(path, limit)?;
+            let before = file.metadata()?;
+            let mut bounded = (&file).take(limit + 1);
+            let digest = scan::hash(&mut bounded)?;
+            let after = file.metadata()?;
+            if before.ino() != metadata.ino()
+                || before.dev() != metadata.dev()
+                || (before.ctime(), before.ctime_nsec()) != (after.ctime(), after.ctime_nsec())
+                || bounded.limit() == 0
+            {
+                bail!("file changed while hashing or exceeded size limit");
+            }
+            Some(digest)
         }
-        Some(digest)
     } else {
         None
     };
@@ -71,19 +126,34 @@ fn inspect(path: &Path) -> Result<FileState> {
         uid: metadata.uid(),
         gid: metadata.gid(),
         content,
+        ident,
     })
 }
 
-fn snapshot(roots: Vec<PathBuf>) -> (Baseline, usize) {
+fn snapshot(scopes: Vec<Scope>, previous: Option<&Baseline>) -> (Baseline, usize) {
     let mut files = BTreeMap::new();
     let mut unavailable = 0;
-    for root in roots {
-        for entry in walkdir::WalkDir::new(&root)
+    let add = |files: &mut Baseline, unavailable: &mut usize, path: &Path, limit: u64| match path
+        .to_str()
+        .map(|name| {
+            (
+                name,
+                inspect(path, limit, previous.and_then(|b| b.get(name))),
+            )
+        }) {
+        Some((name, Ok(file))) => {
+            files.insert(name.to_owned(), file);
+        }
+        _ => *unavailable += 1,
+    };
+    for scope in scopes {
+        let limit = if scope.big { EXEC_MAX } else { MAX_FILE };
+        for entry in walkdir::WalkDir::new(&scope.path)
             .follow_links(false)
             .follow_root_links(false)
-            .max_depth(8)
+            .max_depth(scope.depth)
         {
-            if files.len() >= 4000 {
+            if files.len() >= ENTRY_CAP {
                 return (files, unavailable + 1);
             }
             let entry = match entry {
@@ -100,24 +170,156 @@ fn snapshot(roots: Vec<PathBuf>) -> (Baseline, usize) {
                     continue;
                 }
             };
-            match (entry.path().to_str(), inspect(entry.path())) {
-                (Some(path), Ok(file)) => {
-                    files.insert(path.to_owned(), file);
-                }
-                _ => unavailable += 1,
+            add(&mut files, &mut unavailable, entry.path(), limit);
+            if scope.follow
+                && entry.path_is_symlink()
+                && let Ok(target) = fs::canonicalize(entry.path())
+                && fs::metadata(&target).is_ok_and(|m| m.is_file())
+                && target.to_str().is_some_and(|t| !files.contains_key(t))
+            {
+                add(&mut files, &mut unavailable, &target, EXEC_MAX);
             }
         }
     }
     (files, unavailable)
 }
 
-fn roots() -> Vec<PathBuf> {
-    let mut roots = ROOTS.iter().map(PathBuf::from).collect::<Vec<_>>();
+/// Executable dan skrip yang disebut `Exec*=` pada unit systemd (jalur absolut, atau relatif terhadap
+/// `WorkingDirectory=`). Hanya jalur; argumen dan lingkungan tidak dibaca. Murni agar mudah diuji.
+pub(crate) fn exec_paths(unit: &str, home: &Path) -> Vec<PathBuf> {
+    let expand = |text: &str| PathBuf::from(text.replace("%h", &home.to_string_lossy()));
+    let mut working = None;
+    for line in unit.lines() {
+        if let Some(value) = line.trim().strip_prefix("WorkingDirectory=") {
+            working = Some(expand(value.trim_start_matches(['-', '!'])));
+        }
+    }
+    let mut out = Vec::new();
+    for line in unit.lines() {
+        let line = line.trim();
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if !matches!(
+            key,
+            "ExecStart" | "ExecStartPre" | "ExecStartPost" | "ExecStop" | "ExecReload"
+        ) {
+            continue;
+        }
+        for (index, token) in value.split_whitespace().enumerate() {
+            let token = if index == 0 {
+                token.trim_start_matches(['@', '-', ':', '+', '!'])
+            } else {
+                token
+            };
+            if token.starts_with('-') || token.contains('=') || token.contains('$') {
+                continue;
+            }
+            let candidate = if token.starts_with('/') || token.starts_with("%h") {
+                expand(token)
+            } else if index > 0 && token.contains('/') && !token.contains("..") {
+                match &working {
+                    Some(dir) => dir.join(token),
+                    None => continue,
+                }
+            } else {
+                continue;
+            };
+            if !out.contains(&candidate) && out.len() < 8 {
+                out.push(candidate);
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn service_executables(home: &Path) -> Vec<PathBuf> {
+    let mut units = Vec::new();
+    for dir in [
+        home.join(".config/systemd/user"),
+        PathBuf::from("/etc/systemd/system"),
+    ] {
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.ends_with(".service") {
+                units.push(path);
+            } else if name.ends_with(".wants") || name.ends_with(".requires") {
+                units.extend(
+                    fs::read_dir(&path)
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .map(|e| e.path()),
+                );
+            }
+        }
+    }
+    let mut found = std::collections::BTreeSet::new();
+    for unit in units.into_iter().take(600) {
+        let Ok(real) = fs::canonicalize(&unit) else {
+            continue;
+        };
+        if real.extension().is_none_or(|e| e != "service") {
+            continue;
+        }
+        let mut text = String::new();
+        if fs::File::open(&real)
+            .and_then(|f| f.take(64 * 1024).read_to_string(&mut text))
+            .is_err()
+        {
+            continue;
+        }
+        for path in exec_paths(&text, home) {
+            if fs::symlink_metadata(&path).is_ok() && found.len() < 400 {
+                found.insert(path);
+            }
+        }
+    }
+    found.into_iter().collect()
+}
+
+/// Berkas Docker Compose langsung di HOME dan satu tingkat di bawah direktori non-tersembunyi.
+/// Hanya hash/izin/pemilik yang dicatat, isi (variabel lingkungan, rahasia) tidak pernah disimpan.
+fn compose_files(home: &Path) -> Vec<PathBuf> {
+    let is_compose = |name: &str| {
+        (name.starts_with("docker-compose") || name.starts_with("compose."))
+            && (name.ends_with(".yml") || name.ends_with(".yaml"))
+    };
+    let mut dirs = vec![home.to_owned()];
+    for entry in fs::read_dir(home).into_iter().flatten().flatten().take(400) {
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            dirs.push(entry.path());
+        }
+    }
+    let mut out = Vec::new();
+    for dir in dirs {
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            if is_compose(&entry.file_name().to_string_lossy()) && out.len() < 40 {
+                out.push(entry.path());
+            }
+        }
+    }
+    out
+}
+
+fn roots() -> Vec<Scope> {
+    let mut roots = ROOTS
+        .iter()
+        .map(|p| Scope::tree(PathBuf::from(p)))
+        .collect::<Vec<_>>();
+    roots.push(Scope::exec(PathBuf::from("/usr/local/bin"), 1));
+    roots.push(Scope::exec(PathBuf::from("/usr/local/lib/ollama"), 2));
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
         roots.extend(
             [
                 ".config/autostart",
                 ".config/systemd/user",
+                ".local/share/systemd/user",
                 ".ssh/authorized_keys",
                 ".ssh/config",
                 ".ssh/rc",
@@ -131,9 +333,33 @@ fn roots() -> Vec<PathBuf> {
                 ".config/fish/config.fish",
                 ".config/environment.d",
                 ".config/hypr",
+                ".config/ml4w/scripts",
+                ".config/ml4w/listeners.sh",
+                ".config/waybar/launch.sh",
             ]
-            .map(|path| home.join(path)),
+            .map(|path| Scope::tree(home.join(path))),
         );
+        roots.extend(
+            [
+                (".local/bin", 1),
+                (".cargo/bin", 1),
+                ("bin", 1),
+                (".npm-global/bin", 1),
+                (".local/lib/ollama", 3),
+            ]
+            .map(|(path, depth)| Scope::exec(home.join(path), depth)),
+        );
+        roots.extend(
+            service_executables(&home)
+                .into_iter()
+                .map(|p| Scope::exec(p, 0)),
+        );
+        roots.extend(compose_files(&home).into_iter().map(|p| Scope {
+            path: p,
+            depth: 0,
+            big: false,
+            follow: false,
+        }));
     }
     roots
 }
@@ -144,11 +370,11 @@ pub fn initialize(state: &Path, replace: bool) -> Result<Vec<String>> {
     initialize_with(state, replace, roots())
 }
 
-fn initialize_with(state: &Path, replace: bool, roots: Vec<PathBuf>) -> Result<Vec<String>> {
+fn initialize_with(state: &Path, replace: bool, roots: Vec<Scope>) -> Result<Vec<String>> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
     let path = state.join("baseline.json");
-    let (files, unavailable) = snapshot(roots);
+    let (files, unavailable) = snapshot(roots, None);
     if files.is_empty() {
         bail!("no accessible integrity paths");
     }
@@ -246,7 +472,7 @@ pub fn check(state: &Path) -> Result<Vec<String>> {
         scan::open_regular(&path, 8 * 1024 * 1024)
             .context("no readable baseline; run sentinel integrity baseline")?,
     )?;
-    let (after, unavailable) = snapshot(roots());
+    let (after, unavailable) = snapshot(roots(), Some(&before));
     let changes = differences(&before, &after);
     let mut lines = vec![format!(
         "{} differences; {unavailable} unavailable/truncated entries. Changes are observations, not proof of intrusion.",
@@ -255,8 +481,8 @@ pub fn check(state: &Path) -> Result<Vec<String>> {
     let mut rpm_checks = 0;
     for (kind, path) in changes.into_iter().take(150) {
         let mut context = "";
-        if rpm_checks < 8
-            && Path::new(&path).starts_with("/etc")
+        if rpm_checks < 16
+            && (Path::new(&path).starts_with("/etc") || Path::new(&path).starts_with("/usr"))
             && let Some(current) = after.get(&path)
             && (current.uid, current.gid, current.mode & libc::S_IFMT) == (0, 0, libc::S_IFREG)
         {
@@ -289,6 +515,7 @@ mod tests {
             uid: 0,
             gid: 0,
             content: Some(digest.clone()),
+            ident: None,
         };
         let metadata = format!("/etc/test\t{digest}\t100644\troot\troot");
         assert!(rpm_matches(&metadata, "/etc/test", &state));
@@ -301,11 +528,11 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("file");
         fs::write(&path, "before").unwrap();
-        let (base, errors) = snapshot(vec![root.path().to_owned()]);
+        let (base, errors) = snapshot(vec![Scope::tree(root.path().to_owned())], None);
         assert_eq!(errors, 0);
         fs::write(&path, "after").unwrap();
         std::os::unix::fs::symlink("/etc/shadow", root.path().join("escape")).unwrap();
-        let (current, errors) = snapshot(vec![root.path().to_owned()]);
+        let (current, errors) = snapshot(vec![Scope::tree(root.path().to_owned())], None);
         assert_eq!(errors, 0);
         assert_eq!(
             current[&root.path().join("escape").to_string_lossy().into_owned()]
@@ -327,7 +554,7 @@ mod tests {
         host::private_dir(&state).unwrap();
         let home = tempfile::tempdir().unwrap();
         fs::write(home.path().join(".profile"), "one").unwrap();
-        let roots = || vec![home.path().join(".profile")];
+        let roots = || vec![Scope::tree(home.path().join(".profile"))];
         let created = initialize_with(&state, false, roots()).unwrap();
         let first = fs::read(state.join("baseline.json")).unwrap();
         assert!(created[0].contains("created"));
@@ -352,5 +579,108 @@ mod tests {
             events.contains("integrity_baseline_created")
                 && events.contains("integrity_baseline_replaced")
         );
+    }
+
+    #[test]
+    fn exec_paths_reads_only_paths_from_exec_lines_and_ignores_environment_and_flags() {
+        let home = Path::new("/home/u");
+        let unit = "[Service]\nWorkingDirectory=/home/u/app\nEnvironment=TOKEN=secret\nEnvironmentFile=/home/u/.env\n\
+ExecStart=/usr/bin/node src/server/index.ts --port 1 --key=abc\nExecStartPre=-/usr/bin/true\nExecStart=%h/.local/bin/tool serve\n\
+ExecStart=fumon\n";
+        assert_eq!(
+            exec_paths(unit, home),
+            [
+                PathBuf::from("/usr/bin/node"),
+                PathBuf::from("/home/u/app/src/server/index.ts"),
+                PathBuf::from("/usr/bin/true"),
+                PathBuf::from("/home/u/.local/bin/tool"),
+            ]
+        );
+        assert!(exec_paths("[Service]\nExecStart=/bin/x ../../etc/passwd\n", home).len() == 1);
+    }
+
+    #[test]
+    fn large_binaries_symlink_targets_and_unchanged_files_are_handled_without_rehashing() {
+        let root = tempfile::tempdir().unwrap();
+        let big = root.path().join("big.bin");
+        fs::File::create(&big)
+            .unwrap()
+            .set_len(MAX_FILE + 4096)
+            .unwrap();
+        let tool = root.path().join("real-tool");
+        fs::write(&tool, "v1").unwrap();
+        let bin = root.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        std::os::unix::fs::symlink(&tool, bin.join("tool")).unwrap();
+        let (plain, bad) = snapshot(vec![Scope::tree(root.path().to_owned())], None);
+        assert!(
+            bad >= 1 && !plain.contains_key(big.to_str().unwrap()),
+            "berkas besar ditolak pada akar biasa"
+        );
+        let scopes = || vec![Scope::exec(root.path().to_owned(), 2)];
+        let (base, bad) = snapshot(scopes(), None);
+        assert_eq!(bad, 0);
+        assert!(
+            base[big.to_str().unwrap()]
+                .content
+                .as_deref()
+                .is_some_and(|d| d.len() == 64)
+        );
+        assert!(
+            base.contains_key(tool.to_str().unwrap()),
+            "target symlink ikut dicatat"
+        );
+        // cache identitas dipakai ulang: hash "diracun" bertahan selama ctime/inode/ukuran sama.
+        let mut poisoned = base.clone();
+        poisoned.get_mut(tool.to_str().unwrap()).unwrap().content = Some("poison".into());
+        let (again, _) = snapshot(scopes(), Some(&poisoned));
+        assert_eq!(
+            again[tool.to_str().unwrap()].content.as_deref(),
+            Some("poison")
+        );
+        // perubahan isi mengubah ctime/ukuran dan tetap terdeteksi walau cache lama ada.
+        fs::write(&tool, "v2-longer").unwrap();
+        let (changed, _) = snapshot(scopes(), Some(&base));
+        assert!(
+            differences(&base, &changed)
+                .iter()
+                .any(|(k, n)| *k == "changed" && Path::new(n) == tool)
+        );
+        // sentuhan tanpa perubahan isi tidak dianggap perubahan.
+        let (after_touch_base, _) = snapshot(scopes(), None);
+        fs::File::options()
+            .write(true)
+            .open(&tool)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now())
+            .unwrap();
+        let (touched, _) = snapshot(scopes(), Some(&after_touch_base));
+        assert!(differences(&after_touch_base, &touched).is_empty());
+    }
+
+    #[test]
+    fn compose_files_are_found_but_their_contents_never_enter_the_baseline() {
+        let home = tempfile::tempdir().unwrap();
+        let app = home.path().join("app");
+        fs::create_dir(&app).unwrap();
+        fs::write(
+            app.join("docker-compose.yml"),
+            "environment:\n  - API_KEY=TOP-SECRET-VALUE\n",
+        )
+        .unwrap();
+        fs::write(app.join("notes.yml"), "x").unwrap();
+        let found = compose_files(home.path());
+        assert_eq!(found, [app.join("docker-compose.yml")]);
+        let (base, _) = snapshot(
+            vec![Scope {
+                path: found[0].clone(),
+                depth: 0,
+                big: false,
+                follow: false,
+            }],
+            None,
+        );
+        let json = serde_json::to_string(&base).unwrap();
+        assert!(!json.contains("TOP-SECRET") && !json.contains("API_KEY"));
     }
 }
