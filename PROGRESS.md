@@ -2,7 +2,22 @@
 
 Direktori proyek: `~/sentinel`. Rustup stable tersedia di `~/.cargo/bin`.
 
-## v0.6.0 — Expanded Endpoint Protection and Privacy Monitoring (kandidat; BELUM dipasang, BELUM di-tag)
+## Rilis v0.6.0 — Expanded Endpoint Protection and Privacy Monitoring (terpasang, 7 Desember 2026)
+
+**Deployment terverifikasi.** Kolektor/CLI dan GUI pengguna (atomik) serta sampler sistem (sudo terpisah, atomik) memakai biner 0.6.0. Verifikasi pasca-pasang: EICAR di Downloads terisolasi (`q-plLe7d`) lalu dipulihkan byte-identik tanpa izin eksekusi; telemetri persisten dan sampel timer memuat `intel_gpu` (RC6 valid); `report --previous`; 9 halaman GUI + cakupan + SMART dari peluncur; menutup GUI tidak mengubah kolektor; kolektor 0,86% CPU / 5,8 MiB RSS, 0 restart; layanan antivirus dan firewall host tetap aktif; prefiks `events.jsonl` dan arsip log identik sebelum/sesudah; unit, drop-in, peluncur, ikon tidak berubah. Cadangan rollback terverifikasi hash: `~/.local/lib/sentinel/rollback-before-0.6.0.*` (CLI v0.4.0, GUI v0.5.0, unit, peluncur, ikon, manifest) dan `/var/lib/sentinel-rollback-before-0.6.0.*` (sampler v0.4.0 + unit). Direktori `rollback-before-0.6.0.*` lain adalah sisa percobaan yang di-rollback otomatis; aman dihapus manual.
+
+**Perilaku default yang perlu diketahui:** direktori tambahan memakai karantina **salin saja**. Isolasi otomatis tetap hanya untuk `~/Downloads` (`--isolate-dir`), tidak diperluas. Pemindaian cepat aktif bawaan (tiap 6 jam, saat idle) dan memeriksa root yang dipantau, termasuk `~/Downloads` (root isolasi): deteksi tanda tangan terkonfirmasi di sana akan diisolasi seperti pemindaian event biasa. Indikator remote desktop adalah metadata dan **tidak membuktikan perekaman layar aktif**.
+
+**Gerbang pra-deployment (tambahan):**
+- *Karantina:* flake `restores_exact_bytes…` direproduksi (≈3% putaran suite penuh) dan diperbaiki pada akarnya. `fork`/spawn dari thread lain menyalin descriptor yang terkunci sampai `exec`, sehingga `flock(LOCK_NB)` pada `scan.lock` yang baru dilepas gagal `EAGAIN` ("Resource temporarily unavailable"). `host::lock` non-blocking kini retry hingga 300 ms (kontensi nyata tetap dilaporkan), probe status kolektor tetap satu percobaan. Tes regresi `quarantine_operations_survive_concurrent_process_spawns` gagal sebelum perbaikan (putaran 1) dan lulus sesudahnya; 0 kegagalan dari 160 putaran suite penuh paralel. Kegagalan hanya penolakan sebelum mutasi apa pun (kunci adalah langkah pertama `restore`/`delete`); `restore` memakai descriptor tujuan, verifikasi hash, dan `persist_noclobber`, jadi tidak ada risiko korupsi atau pemulihan tidak aman yang ditemukan.
+- *Berkas produksi:* `~/.bashrc_custom` memiliki SHA-256 identik (`db05f6e1…`), mode 0644, uid/gid sama dengan baseline sementara yang dibuat sebelum penambahan saya; hanya mtime berubah. Tes berikutnya memakai HOME/root sementara, termasuk tes baseline baru.
+- *Baseline persistensi:* penggantian kini hanya dengan `integrity baseline --replace --confirm`; baseline lama diarsipkan ke `baseline-history/` (nama = waktu + awalan SHA-256, tanpa menimpa) dan peristiwa tercatat; tanpa `--replace` baseline tetap. **Baseline produksi BELUM dibuat**; menunggu tinjauan Anda atas hasil peninjauan read-only (lihat laporan).
+- *Performa:* A/B terkontrol (CPU diri + anak proses, 120 s idle, 2 putaran): v0.4.0 0,62%; kandidat awal ≈1,0% (CPU anak 0,33→0,66% karena `ss`+`timeout` tiap 15 d); setelah indikator remote dibaca dari `/proc/net` tanpa subprocess: 0,64–0,68% (CPU anak setara v0.4.0; sisa +0,05 poin pada proses utama). Gerbang sumber daya pemindaian terjadwal diuji di bawah saturasi CPU nyata (tes `scheduled_scans_defer_while_the_cpu_is_saturated`, menolak dalam 5 d). Pemindaian berbasis event tidak melewati gerbang, jadi cakupan deteksi tidak berkurang.
+- *Keamanan dependensi:* RustSec menemukan RUSTSEC-2026-0649/0650 pada `serde_json` 1.0.154 (basis advisory diperbarui hari ini); dinaikkan ke 1.0.157 pada kedua lockfile, audit ulang tanpa kerentanan.
+
+**Kejadian saat deployment (transparansi):** tiga percobaan pengguna dan satu percobaan sampler di-rollback otomatis dan terverifikasi sebelum percobaan yang berhasil. Penyebabnya semua bug skrip uji: pemeriksaan teks AT-SPI terlalu sempit; jendela GUI sisa dari percobaan sebelumnya; perbandingan timestamp jurnal memakai `uptime` (BOOTTIME) bukan CLOCK_MONOTONIC. Tidak ada kegagalan produk. Satu uji listener non-loopback port 5905 sempat dijalankan di jaringan host (±8 detik, dihentikan, port bebas); uji non-loopback berikutnya harus memakai network namespace terisolasi.
+
+**Celah verifikasi yang tersisa:** picker folder GTK tidak terotomasi; tombol "Pindai penuh home" belum dijalankan end-to-end; screen sharing Wayland live dan perangkat lunak remote desktop nyata tidak diuji; popup notifikasi tidak diamati secara visual; soak GUI hanya 35 menit; penyebab +0,05 poin CPU proses utama tidak diisolasi; deteksi persistensi belum aktif di produksi sampai baseline dibuat; `chrono` tidak dipelihara (tidak dikompilasi); dGPU nouveau tanpa telemetri; SMART tanpa log error/keausan; kode Windows tidak ada.
 
 Terpasang di host tetap: kolektor/CLI v0.4.0 dan GUI v0.5.0 (tidak diubah). Kandidat 0.6.0 dibangun di `target/release/sentinel` dan `desktop/src-tauri/target/release/sentinel-desktop`.
 
@@ -24,7 +39,6 @@ Terpasang di host tetap: kolektor/CLI v0.4.0 dan GUI v0.5.0 (tidak diubah). Kand
 
 **Tindakan tidak sengaja yang dipulihkan:** saat menguji drift persistensi saya sempat menambahkan satu baris ke `~/.bashrc_custom` asli, lalu mengembalikannya byte demi byte (722 B); hanya mtime berubah. Pengujian selanjutnya memakai HOME sementara.
 
-**Menunggu persetujuan:** deployment kolektor+CLI+GUI 0.6.0 ke akun pengguna dengan cadangan rollback v0.4.0/v0.5.0, pembuatan baseline persistensi, dan (opsional, sudo) pembaruan sampler sistem agar sampel timer memuat metrik iGPU.
 
 ## Rilis v0.5.0 — Modern Desktop GUI (terpasang tingkat pengguna, 7 Desember 2026)
 
