@@ -616,6 +616,31 @@ fn package_of(path: &str) -> Option<String> {
         .map(host::safe)
 }
 
+/// `(baseline view, current view, changed attributes)` for one path.
+pub type PathComparison = (Option<View>, Option<View>, Vec<&'static str>);
+
+/// Compare a single path with the baseline. `Ok(None)` when the path is not in the baseline.
+pub fn compare_path(state: &Path, path: &Path) -> Result<Option<PathComparison>> {
+    let baseline: Baseline = serde_json::from_reader(
+        scan::open_regular(&state.join("baseline.json"), 8 * 1024 * 1024)
+            .context("no readable baseline; run sentinel integrity baseline")?,
+    )?;
+    let Some(name) = path.to_str() else {
+        return Ok(None);
+    };
+    let Some(old) = baseline.get(name) else {
+        return Ok(None);
+    };
+    Ok(Some(match inspect(path, EXEC_MAX, Some(old)) {
+        Ok(now) => (
+            Some(View::from(old)),
+            Some(View::from(&now)),
+            describe_change(old, &now),
+        ),
+        Err(_) => (Some(View::from(old)), None, vec!["missing or unreadable"]),
+    }))
+}
+
 /// Compare the baseline with the current state in detail. Read-only: the baseline is never changed.
 pub fn investigate(state: &Path) -> Result<Investigation> {
     let path = state.join("baseline.json");
