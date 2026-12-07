@@ -251,14 +251,39 @@ fn validate_private_file(file: &fs::File, path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn lock(file: &fs::File, nonblocking: bool) -> Result<()> {
+fn flock_once(file: &fs::File, nonblocking: bool) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
     let operation = libc::LOCK_EX | if nonblocking { libc::LOCK_NB } else { 0 };
     // The lock lives as long as the caller keeps this descriptor.
     if unsafe { libc::flock(file.as_raw_fd(), operation) } < 0 {
-        return Err(std::io::Error::last_os_error().into());
+        return Err(std::io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// Satu percobaan tanpa menunggu: untuk probe "apakah proses lain memegang kunci".
+pub fn lock_probe(file: &fs::File) -> Result<()> {
+    Ok(flock_once(file, true)?)
+}
+
+/// Non-blocking dengan jendela retry singkat. `fork`/spawn dari thread lain menyalin descriptor yang
+/// terkunci sampai `exec` (O_CLOEXEC), sehingga kunci yang baru dilepas bisa tampak dipegang selama
+/// beberapa milidetik; kontensi nyata (pemindaian lain) bertahan lebih lama dan tetap dilaporkan.
+pub fn lock(file: &fs::File, nonblocking: bool) -> Result<()> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
+    loop {
+        match flock_once(file, nonblocking) {
+            Ok(()) => return Ok(()),
+            Err(error)
+                if nonblocking
+                    && error.kind() == std::io::ErrorKind::WouldBlock
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
 }
 
 pub fn record(state: &Path, file: &str, value: serde_json::Value) -> Result<()> {
@@ -491,5 +516,51 @@ mod tests {
                 .unwrap()
                 .contains("after")
         );
+    }
+
+    #[test]
+    fn state_lock_descriptors_are_cloexec_and_real_contention_is_still_reported() {
+        use std::os::fd::AsRawFd;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scan.lock");
+        let first = private_file(&path).unwrap();
+        let flags = unsafe { libc::fcntl(first.as_raw_fd(), libc::F_GETFD) };
+        assert!(
+            flags >= 0 && flags & libc::FD_CLOEXEC != 0,
+            "kunci tidak boleh bocor ke proses anak"
+        );
+        lock(&first, true).unwrap();
+        let second = private_file(&path).unwrap();
+        let started = std::time::Instant::now();
+        let error = lock(&second, true).unwrap_err();
+        assert!(
+            error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "retry harus terbatas"
+        );
+        assert!(
+            lock_probe(&second).is_err(),
+            "probe satu percobaan tidak menunggu"
+        );
+        drop(first);
+        lock(&second, true).unwrap();
+    }
+
+    #[test]
+    fn nonblocking_lock_waits_out_a_short_hold_by_another_descriptor() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scan.lock");
+        let holder = private_file(&path).unwrap();
+        lock(&holder, true).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            drop(holder);
+        });
+        lock(&private_file(&path).unwrap(), true).unwrap();
+        release.join().unwrap();
     }
 }

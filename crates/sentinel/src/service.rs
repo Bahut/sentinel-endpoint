@@ -45,7 +45,7 @@ pub fn read_heartbeat(state: &Path) -> Result<Option<Heartbeat>> {
         return Ok(None);
     }
     let gate = host::private_file(&lock_path)?;
-    match host::lock(&gate, true) {
+    match host::lock_probe(&gate) {
         Ok(()) => return Ok(None),
         Err(error)
             if error

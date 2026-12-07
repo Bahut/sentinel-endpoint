@@ -1024,6 +1024,45 @@ mod tests {
         assert!(open_regular(dir.path(), 4096).is_err());
     }
 
+    /// Regresi: fork/spawn dari thread lain menyalin descriptor yang terkunci sampai exec, sehingga
+    /// `flock(LOCK_NB)` berikutnya pada berkas yang sama sempat gagal dengan EAGAIN.
+    #[test]
+    fn quarantine_operations_survive_concurrent_process_spawns() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let churn = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = std::process::Command::new("/usr/bin/true").status();
+                }
+            })
+        };
+        for round in 0..200 {
+            let dir = tempfile::tempdir().unwrap();
+            let mut staged = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+            staged.write_all(b"example").unwrap();
+            let record = Evidence {
+                timestamp_epoch: 1,
+                source_display: "/example".into(),
+                sha256: hash(&mut b"example".as_slice()).unwrap(),
+                bytes: 7,
+                signature: "test".into(),
+                scanner: "unit test".into(),
+                original: None,
+            };
+            let (id, _) = save(dir.path(), staged, &record).unwrap();
+            let output = tempfile::tempdir().unwrap();
+            let destination = output.path().join("restored");
+            restore(dir.path(), &id, &destination)
+                .unwrap_or_else(|e| panic!("restore, putaran {round}: {e:#}"));
+            assert_eq!(fs::read(&destination).unwrap(), b"example");
+            delete(dir.path(), &id).unwrap_or_else(|e| panic!("delete, putaran {round}: {e:#}"));
+        }
+        stop.store(true, Ordering::Relaxed);
+        churn.join().unwrap();
+    }
+
     #[test]
     fn restores_exact_bytes_without_overwrite_and_deletes_only_the_saved_entry() {
         let dir = tempfile::tempdir().unwrap();
