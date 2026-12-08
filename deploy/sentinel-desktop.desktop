@@ -9,3 +9,4 @@ Icon=sentinel-desktop
 Terminal=false
 Categories=System;Security;
 StartupNotify=true
+Keywords=security;antivirus;privacy;integrity;endpoint;

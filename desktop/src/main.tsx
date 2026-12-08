@@ -11,7 +11,7 @@ import type { Action, Page, ScanResult, ScanSummary, Target, View } from "./api"
 import { Empty, EventList, Lines, Section } from "./components";
 import { Antivirus, Overview, PerformancePage } from "./pages";
 import { InvestigationPage } from "./investigation";
-import { AuditPage, EventsPage, NetworkPage, PrivacyPage, QuarantinePage, Trusted } from "./operations";
+import { AuditPage, EventsPage, NetworkPage, PrivacyPage, QuarantinePage, Trusted, UpdateCard } from "./operations";
 import emblem from "../src-tauri/icons/icon.svg";
 import manifest from "../package.json";
 import "./style.css";
@@ -183,6 +183,7 @@ function App() {
           </div>
         </Section>
         <Trusted entries={view.data.trusted} action={action} busy={busy} />
+        <UpdateCard version={manifest.version} />
         <Section title="Konfigurasi pemantauan dan status layanan"><Lines lines={view.data.health} /></Section>
         <Section title="Dependensi dan aplikasi" detail={`SENTINEL Desktop ${manifest.version} · Tauri 2`}>
           <Lines lines={view.data.dependencies} />

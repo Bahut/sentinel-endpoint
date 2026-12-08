@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use sentinel::{
     audit, config, desktop, diagnosis, host, incidents, investigation, network, privacy, scan,
-    status,
+    status, update,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -640,6 +640,13 @@ pub async fn perform_action(
         action(&window, &state.path, request)
     })
     .await
+}
+
+/// User-initiated check of the official release page. Never downloads or installs anything.
+#[tauri::command]
+pub async fn check_update(window: WebviewWindow) -> Result<update::Outcome, String> {
+    verify_window(window.label()).map_err(|error| error.to_string())?;
+    work(|| update::check(env!("CARGO_PKG_VERSION"))).await
 }
 
 #[derive(Deserialize)]

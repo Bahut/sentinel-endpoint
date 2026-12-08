@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import type { FormEvent } from "react";
-import { Download, Plus, RotateCcw, Trash2 } from "lucide-react";
-import type { Action, EventFilter, EventRow, Quarantine, View } from "./api";
+import { Download, Plus, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
+import { checkUpdate } from "./api";
+import type { Action, EventFilter, EventRow, Quarantine, UpdateOutcome, View } from "./api";
 import { category, Empty, EventList, Lines, Section, timestamp, unavailable } from "./components";
 
 export type RunAction = (request: Action) => void;
@@ -141,4 +142,26 @@ export function AuditPage({ data }: { data: Extract<View, {page: "audit"}>["data
     </Section>
     <Section title="Pemeriksaan yang dijalankan"><ul className="data-list">{data.checked.map(item => <li key={item}>{item}</li>)}</ul></Section>
   </>;
+}
+
+export function UpdateCard({ version }: { version: string }) {
+  const [state, setState] = useState<{ busy: boolean; outcome: UpdateOutcome | null; error: string | null }>({ busy: false, outcome: null, error: null });
+  const run = () => {
+    setState({ busy: true, outcome: null, error: null });
+    checkUpdate().then(outcome => setState({ busy: false, outcome, error: null }), error => setState({ busy: false, outcome: null, error: String(error) }));
+  };
+  const { outcome } = state;
+  return <Section title="Pembaruan" detail={`Versi terpasang ${version}. Pemeriksaan hanya berjalan saat Anda menekannya, menghubungi halaman rilis GitHub resmi, dan tidak mengirim data perangkat.`}
+    right={<button disabled={state.busy} onClick={run}><RefreshCw size={15} />{state.busy ? "Memeriksa…" : "Periksa pembaruan"}</button>}>
+    {state.error && <p role="alert">Pemeriksaan gagal: {state.error}</p>}
+    {outcome?.state === "up_to_date" && <p>SENTINEL {outcome.current} sudah terbaru.</p>}
+    {outcome?.state === "older_ignored" && <p>Rilis terbaru yang dipublikasikan ({outcome.latest}) lebih lama dari versi ini; penurunan versi tidak ditawarkan.</p>}
+    {outcome?.state === "offline" && <p>Server rilis tidak terjangkau. Tidak ada yang diubah; coba lagi saat daring.</p>}
+    {outcome?.state === "available" && <>
+      <p><strong>Tersedia {outcome.release.version}</strong> (terpasang {outcome.current}).</p>
+      <pre className="lines">{outcome.release.notes || "Tidak ada catatan rilis."}</pre>
+      <p>Tidak ada yang diunduh atau dipasang. Unduh dan verifikasi dari terminal: <code>sentinel update download --artifact portable --confirm</code>, lalu ikuti panduan instalasi. Checksum hanya mendeteksi file rusak; ia tidak membuktikan siapa penerbitnya.</p>
+    </>}
+    {!outcome && !state.error && !state.busy && <Empty>Belum diperiksa.</Empty>}
+  </Section>;
 }

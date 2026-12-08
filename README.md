@@ -2,7 +2,7 @@
 
 A lightweight, local-first endpoint security, privacy monitoring, and system diagnostics suite for Linux, built with Rust and Tauri.
 
-> **Status: 0.7.0 (release candidate), developed and verified on a single Fedora 44 / Hyprland (Wayland) workstation.**
+> **Status: 0.8.0 (release candidate), developed and verified on a single Fedora 44 / Hyprland (Wayland) workstation.**
 > SENTINEL is an observation and triage tool. It does not provide complete protection, it cannot detect every compromise, and a clean result is not proof that a system is free of malware. See Known limitations and the threat model.
 
 ## What it does
@@ -35,6 +35,8 @@ target/release/sentinel audit         # read-only security configuration audit
 target/release/sentinel incidents list # investigation workflow (see docs/INVESTIGATION.md)
 target/release/sentinel dashboard     # terminal UI
 ```
+
+Packages (Fedora x86_64 only): an RPM (`sudo dnf install ./sentinel-VERSION-1.fcNN.x86_64.rpm`) and a user-level archive (`./check-deps.sh`, `./install.sh --dry-run`, `./install.sh`). Neither enables a service. `sentinel update check` compares with the latest official release and never installs anything; a published checksum only detects corruption and does not prove who published a file, because releases are not signed. Both install layouts must not be used at the same time; `sentinel doctor` reports which is present. Build the packages with `scripts/container-build.sh`.
 
 Requirements, installation, the optional services and uninstall steps are in docs/INSTALL.md. Every command is listed in docs/CLI.md.
 

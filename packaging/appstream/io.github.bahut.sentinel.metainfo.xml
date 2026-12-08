@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.bahut.sentinel</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>SENTINEL</name>
+  <summary>Local endpoint monitoring, privacy and incident investigation</summary>
+  <description>
+    <p>SENTINEL observes a Linux desktop for integrity changes, antivirus findings, camera and microphone use, network exposure and system health, and helps investigate incidents with evidence kept on this machine.</p>
+    <p>It is an observation and triage tool. It does not provide complete protection and sends nothing off the machine; the optional update check only contacts the official GitHub release page when you ask it to.</p>
+  </description>
+  <launchable type="desktop-id">sentinel-desktop.desktop</launchable>
+  <provides><binary>sentinel</binary><binary>sentinel-desktop</binary></provides>
+  <url type="homepage">https://github.com/Bahut/sentinel-endpoint</url>
+  <url type="bugtracker">https://github.com/Bahut/sentinel-endpoint/issues</url>
+  <categories><category>System</category><category>Security</category></categories>
+  <content_rating type="oars-1.1"/>
+  <supports><control>pointing</control><control>keyboard</control></supports>
+  <requires><display_length compare="ge">900</display_length></requires>
+  <releases>
+    <release version="0.8.0" date="2026-12-08"><description><p>Packaging and distribution: RPM, portable archive, update checker, safe upgrade and uninstall.</p></description></release>
+  </releases>
+</component>

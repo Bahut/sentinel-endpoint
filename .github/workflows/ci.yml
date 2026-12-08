@@ -55,3 +55,40 @@ jobs:
       - run: cargo install cargo-audit --locked
       - run: cargo audit
       - run: cd desktop/src-tauri && cargo audit
+  package:
+    # Builds the portable archive and RPM from source in a clean Fedora container, inspects them, tests the installer
+    # with fake binaries, and uploads the artifacts. It never creates a release or a tag.
+    runs-on: ubuntu-latest
+    container: fedora:44
+    steps:
+      - name: Install build and inspection tools
+        run: >
+          dnf install -y git gcc rust cargo gtk3-devel webkit2gtk4.1-devel dbus-devel openssl-devel nodejs npm python3
+          rpm-build systemd-rpm-macros desktop-file-utils libappstream-glib rpmlint iproute curl cpio binutils tar gzip
+      - uses: actions/checkout@v6
+      - name: Installer tests (synthetic HOME, no systemd)
+        run: tests/packaging/portable-test.sh
+      - name: Build archive and RPM
+        run: |
+          export SENTINEL_COMMIT=$(git rev-parse --short=12 HEAD)
+          DIST_DIR=$PWD/dist scripts/build-portable.sh
+          DIST_DIR=$PWD/dist scripts/build-rpm.sh $PWD/dist
+      - name: SBOM and checksums
+        run: |
+          python3 scripts/sbom.py dist/sentinel.cdx.json
+          cd dist && sha256sum sentinel-* > SHA256SUMS
+      - name: Inspect packages
+        run: scripts/inspect-package.sh dist
+      - name: Install smoke test (RPM and archive, no systemd)
+        run: |
+          rpm -i dist/sentinel-*.x86_64.rpm
+          sentinel --version && sentinel update check --from-file /dev/null 2>&1 | head -1 || true
+          rpm -V sentinel
+          desktop-file-validate /usr/share/applications/sentinel-desktop.desktop
+          rpm -e sentinel
+          ! test -e /usr/bin/sentinel
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sentinel-packages
+          path: dist/
+          if-no-files-found: error

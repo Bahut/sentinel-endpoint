@@ -2,7 +2,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use sentinel::{
     audit, config, dashboard, diagnosis, health, host, incidents, integrity, investigation,
-    network, privacy, scan, service, status,
+    network, privacy, scan, service, status, update,
 };
 
 #[derive(Parser)]
@@ -14,6 +14,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Check the official GitHub Release for a newer version, or fetch and verify it (never installs).
+    Update {
+        #[command(subcommand)]
+        action: UpdateAction,
+    },
     Status,
     Doctor,
     Dashboard,
@@ -334,6 +339,25 @@ enum Integrity {
 }
 
 #[derive(Subcommand)]
+enum UpdateAction {
+    Check {
+        #[arg(long)]
+        json: bool,
+        /// Evaluate saved release metadata instead of contacting the network (testing, air-gapped review).
+        #[arg(long)]
+        from_file: Option<std::path::PathBuf>,
+    },
+    Download {
+        #[arg(long, default_value = "portable")]
+        artifact: String,
+        #[arg(long)]
+        dest: Option<std::path::PathBuf>,
+        #[arg(long)]
+        confirm: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum Network {
     Baseline,
     Block {
@@ -357,6 +381,41 @@ fn main() -> Result<()> {
         anyhow::bail!("run scanning, monitoring and quarantine as the desktop user, without sudo");
     }
     let lines = match command {
+        Action::Update { action } => {
+            let current = env!("CARGO_PKG_VERSION");
+            match action {
+                UpdateAction::Check { json, from_file } => {
+                    let outcome = match from_file {
+                        Some(path) => update::evaluate(current, &std::fs::read(path)?)?,
+                        None => update::check(current)?,
+                    };
+                    if json {
+                        vec![serde_json::to_string_pretty(&outcome)?]
+                    } else {
+                        update::render(&outcome)
+                            .lines()
+                            .map(str::to_owned)
+                            .collect()
+                    }
+                }
+                UpdateAction::Download {
+                    artifact,
+                    dest,
+                    confirm: true,
+                } => {
+                    let dest = dest.map_or_else(|| host::state().map(|s| s.join("updates")), Ok)?;
+                    let got = update::download(current, &artifact, &dest)?;
+                    vec![
+                        format!("Downloaded and checksum-verified {}", got.path.display()),
+                        format!("SHA-256 {}", got.sha256),
+                        "Not installed and not executed. The checksum shows the file matches the release's SHA256SUMS; it does not prove who published it.".into(),
+                    ]
+                }
+                UpdateAction::Download { .. } => {
+                    anyhow::bail!("explicit --confirm is required to download an update")
+                }
+            }
+        }
         Action::Status => status::report(&host::state()?),
         Action::Doctor => status::doctor(),
         Action::Dashboard => return dashboard::run(host::state()?),

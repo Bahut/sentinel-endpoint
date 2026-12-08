@@ -13,3 +13,4 @@ pub mod privacy;
 pub mod scan;
 pub mod service;
 pub mod status;
+pub mod update;

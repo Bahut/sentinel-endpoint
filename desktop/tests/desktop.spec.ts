@@ -88,6 +88,8 @@ async function fixture(page: Page) {
         if (command === "read_view") return records.find(record => record.page === args.page);
         state.testCalls.push({ command, request: args.request, target: args.target });
         if (command === "perform_action") return args.request?.kind === "delete" ? null : "Fixture: tindakan diproses";
+        if (command === "check_update") return { state: "available", current: "0.8.0", release: { version: "9.9.9", tag: "v9.9.9",
+          url: "https://github.com/Bahut/sentinel-endpoint/releases/tag/v9.9.9", notes: "Fixture release notes", assets: [] } };
         if (command === "scan_target") return { path: `/fixture/${args.target}`, complete: true,
           summary: { visited: 1, clean: 1, detections: 0, skipped: 0, errors: 0, truncated: false } };
         throw new Error(`Unexpected command ${command}`);
@@ -220,4 +222,17 @@ test("regular browser fails closed without showing invented telemetry", async ({
   await page.goto("/");
   await expect(page.getByRole("alert")).toContainText("akses backend lokal");
   await expect(page.getByText("Pemantauan aktif")).toHaveCount(0);
+});
+
+test("settings update card checks on demand, shows notes, and never downloads or installs", async ({page}) => {
+  await fixture(page);
+  await nav(page, "Pengaturan");
+  await expect(page.getByText("Belum diperiksa.")).toBeVisible();
+  expect(await page.evaluate(() => (globalThis as unknown as { testCalls: { command: string }[] }).testCalls.filter(call => call.command === "check_update").length)).toBe(0);
+  await page.getByRole("button", {name: "Periksa pembaruan"}).click();
+  await expect(page.getByText("Tersedia 9.9.9")).toBeVisible();
+  await expect(page.getByText("Fixture release notes")).toBeVisible();
+  await expect(page.getByText("Tidak ada yang diunduh atau dipasang.")).toBeVisible();
+  const commands = await page.evaluate(() => (globalThis as unknown as { testCalls: { command: string }[] }).testCalls.map(call => call.command));
+  expect(commands).toEqual(["check_update"]);
 });

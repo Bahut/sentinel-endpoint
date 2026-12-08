@@ -18,7 +18,8 @@ fn main() -> anyhow::Result<()> {
         .invoke_handler(tauri::generate_handler![
             ipc::read_view,
             ipc::perform_action,
-            ipc::scan_target
+            ipc::scan_target,
+            ipc::check_update
         ])
         .setup(move |app| {
             let window = WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?

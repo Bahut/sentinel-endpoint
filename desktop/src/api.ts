@@ -133,6 +133,13 @@ export type ScanSummary = {
 export type ScanResult = { path: string; complete: boolean; summary: ScanSummary };
 export type Target = "file" | "directory" | "home";
 
+export type UpdateAsset = { name: string; url: string; size: number };
+export type UpdateOutcome =
+  | { state: "up_to_date"; current: string }
+  | { state: "older_ignored"; current: string; latest: string }
+  | { state: "offline"; reason: string }
+  | { state: "available"; current: string; release: { version: string; tag: string; url: string; notes: string; assets: UpdateAsset[] } };
+export const checkUpdate = () => invoke<UpdateOutcome>("check_update");
 export const readView = (page: Page) => invoke<View>("read_view", { page });
 export const performAction = (request: Action) => invoke<string | null>("perform_action", { request });
 export function scanTarget(target: Target, onProgress: (summary: ScanSummary) => void) {

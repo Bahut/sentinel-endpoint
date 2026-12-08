@@ -135,6 +135,7 @@ pub fn doctor() -> Vec<String> {
         "yara",
         "firewall-cmd",
         "nvidia-smi",
+        "curl",
     ]
     .into_iter()
     .map(|tool| {
@@ -148,7 +149,25 @@ pub fn doctor() -> Vec<String> {
     })
     .collect::<Vec<_>>();
     lines.push("GPU metrics depend on the loaded driver. Journal and process coverage depend on permissions.".into());
+    lines.push(install_layout(
+        std::env::var_os("HOME").as_deref().map(Path::new),
+        Path::new("/usr/bin/sentinel").is_file(),
+    ));
     lines
+}
+
+/// Describe which install layouts are present. Two layouts at once is reported, never changed here.
+fn install_layout(home: Option<&Path>, packaged: bool) -> String {
+    let user = home.is_some_and(|home| {
+        home.join(".local/lib/sentinel/installed-by-sentinel")
+            .is_file()
+    });
+    match (user, packaged) {
+        (true, true) => "install layout: BOTH a user-level install (~/.local) and a packaged install (/usr/bin) exist; ~/.local/bin wins in PATH and the user unit overrides the packaged one. Keep one: see the migration guide".into(),
+        (true, false) => "install layout: user-level (~/.local)".into(),
+        (false, true) => "install layout: packaged (/usr/bin)".into(),
+        (false, false) => "install layout: not installed by SENTINEL packaging (development build)".into(),
+    }
 }
 
 fn units(user: bool, names: &[&str]) -> Vec<String> {
@@ -174,6 +193,19 @@ fn units(user: bool, names: &[&str]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn install_layout_reports_each_combination() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join(".local/lib/sentinel");
+        assert!(super::install_layout(Some(dir.path()), false).contains("development build"));
+        assert!(super::install_layout(Some(dir.path()), true).contains("packaged (/usr/bin)"));
+        std::fs::create_dir_all(&marker).unwrap();
+        std::fs::write(marker.join("installed-by-sentinel"), "x").unwrap();
+        assert!(super::install_layout(Some(dir.path()), false).contains("user-level"));
+        assert!(super::install_layout(Some(dir.path()), true).contains("BOTH"));
+        assert!(super::install_layout(None, false).contains("development build"));
+    }
+
     use super::*;
 
     #[test]
