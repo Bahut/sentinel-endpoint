@@ -1,4 +1,5 @@
 pub mod audit;
+pub mod behavior;
 pub mod config;
 pub mod dashboard;
 pub mod desktop;
@@ -14,3 +15,6 @@ pub mod scan;
 pub mod service;
 pub mod status;
 pub mod update;
+
+#[cfg(test)]
+mod fuzz_tests;

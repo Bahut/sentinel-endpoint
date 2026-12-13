@@ -132,7 +132,7 @@ pub fn normalize(line: &str, now: u64) -> Result<NormEvent, Reject> {
             let path = evidence["source_display"].as_str().unwrap_or("");
             entities.sha256 = evidence["sha256"]
                 .as_str()
-                .filter(|h| h.len() == 64)
+                .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
                 .map(str::to_owned);
             if let (Some(d), Some(i)) = (
                 evidence["original"]["device"].as_u64(),
@@ -307,6 +307,32 @@ pub fn normalize(line: &str, now: u64) -> Result<NormEvent, Reject> {
             Confidence::Confirmed,
             "Scheduled quick scan queued".to_owned(),
         ),
+        "behavior_indicator" => {
+            for entry in raw["directories"].as_array().into_iter().flatten().take(3) {
+                if let Some(dir) = entry.as_str() {
+                    entities
+                        .paths
+                        .push(clip(dir.rsplit_once(" (").map_or(dir, |(d, _)| d), 300));
+                }
+            }
+            // A behavioural pattern is never a confirmed finding: info/low severity, lowest confidence.
+            let severity = if raw["confidence"].as_str() == Some("medium") {
+                Severity::Low
+            } else {
+                Severity::Info
+            };
+            (
+                Source::Filesystem,
+                severity,
+                Confidence::Signal,
+                format!(
+                    "Behaviour indicator {}: {} files in {} s (observation, not a verdict)",
+                    clip(raw["kind"].as_str().unwrap_or("?"), 48),
+                    raw["count"].as_u64().unwrap_or(0),
+                    raw["window_secs"].as_u64().unwrap_or(0)
+                ),
+            )
+        }
         "audit_observation" => {
             entities.config_id = raw["id"].as_str().map(|s| clip(s, 48));
             let severity = match raw["risk"].as_str() {
@@ -350,6 +376,17 @@ pub fn normalize(line: &str, now: u64) -> Result<NormEvent, Reject> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_sha256_field_must_be_64_hex_digits_so_later_slicing_cannot_split_a_character() {
+        let multibyte = format!("{}€{}", "a".repeat(30), "b".repeat(31)); // 64 bytes, not hex
+        assert_eq!(multibyte.len(), 64);
+        let line = format!(
+            r#"{{"category":"antivirus_signature","timestamp_epoch":1800000000,"evidence":{{"signature":"s","source_display":"/x","sha256":"{multibyte}"}}}}"#
+        );
+        let event = normalize(&line, 1_800_000_100).unwrap();
+        assert!(event.entities.sha256.is_none());
+    }
+
     use super::*;
     use serde_json::json;
 

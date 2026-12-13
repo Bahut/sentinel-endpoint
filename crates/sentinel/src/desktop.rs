@@ -39,6 +39,8 @@ pub struct Protection {
     pub database_built: Option<u64>,
     pub fanotify_mode: &'static str,
     pub fanotify_state: Option<String>,
+    /// Reasons protection is weaker than the collector heartbeat alone suggests (empty = none found).
+    pub degraded: Vec<String>,
 }
 
 fn collector_state(beat: &service::Heartbeat, age: u64) -> CollectorState {
@@ -51,6 +53,37 @@ fn collector_state(beat: &service::Heartbeat, age: u64) -> CollectorState {
         }
         _ => CollectorState::Watching,
     }
+}
+
+/// Signature databases older than this are reported as degraded protection.
+pub const STALE_DATABASE_HOURS: u64 = 72;
+
+/// Independent weaknesses the collector heartbeat cannot show: unknown or stale signatures and an inactive on-access
+/// scanner. A healthy collector with any of these must not be presented as fully protective.
+pub fn degradation(database_built: Option<u64>, now: u64, onaccess: Option<&str>) -> Vec<String> {
+    let mut reasons = Vec::new();
+    match database_built {
+        None => reasons.push(
+            "Database signature ClamAV tidak dapat dibaca; kesegaran signature tidak diketahui."
+                .to_owned(),
+        ),
+        Some(built) => {
+            let hours = now.saturating_sub(built) / 3600;
+            if hours >= STALE_DATABASE_HOURS {
+                reasons.push(format!(
+                    "Database signature berumur {hours} jam (batas {STALE_DATABASE_HOURS} jam); deteksi ancaman baru berkurang."
+                ));
+            }
+        }
+    }
+    match onaccess {
+        Some("active") => {}
+        Some(other) => reasons.push(format!(
+            "clamonacc tidak aktif (status: {other}); akses file tidak dipindai saat dibuka."
+        )),
+        None => reasons.push("Status clamonacc tidak dapat dibaca.".to_owned()),
+    }
+    reasons
 }
 
 pub fn protection(state: &Path) -> Protection {
@@ -68,6 +101,7 @@ pub fn protection(state: &Path) -> Protection {
             .map(|(_, built)| built)
             .filter(|built| *built <= host::now()),
         fanotify_mode: status::fanotify_mode(),
+        degraded: Vec::new(),
         fanotify_state: host::text(
             "/usr/bin/systemctl",
             &[
@@ -82,6 +116,11 @@ pub fn protection(state: &Path) -> Protection {
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty()),
     };
+    view.degraded = degradation(
+        view.database_built,
+        host::now(),
+        view.fanotify_state.as_deref(),
+    );
     match service::read_heartbeat(state) {
         Ok(Some(beat)) => {
             let age = host::now().checked_sub(beat.timestamp);
@@ -340,6 +379,24 @@ pub fn export_events(state: &Path, destination: &Path, filter: &EventFilter) -> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn degradation_reports_stale_missing_and_inactive_protection() {
+        use super::degradation;
+        let now = 1_000_000_000;
+        assert!(degradation(Some(now - 3600), now, Some("active")).is_empty());
+        assert_eq!(
+            degradation(Some(now - 72 * 3600), now, Some("active")).len(),
+            1
+        );
+        assert!(degradation(Some(now - 71 * 3600 - 3599), now, Some("active")).is_empty());
+        assert!(degradation(None, now, Some("active"))[0].contains("tidak dapat dibaca"));
+        assert!(degradation(Some(now), now, Some("failed"))[0].contains("clamonacc tidak aktif"));
+        assert!(degradation(Some(now), now, None)[0].contains("clamonacc"));
+        // a build time in the future never counts as stale and never underflows
+        assert!(degradation(Some(now + 5000), now, Some("active")).is_empty());
+        assert_eq!(degradation(None, now, None).len(), 2);
+    }
+
     use super::*;
 
     #[test]

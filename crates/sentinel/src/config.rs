@@ -25,6 +25,9 @@ pub struct MonitorConfig {
     pub exclude: BTreeSet<PathBuf>,
     /// `None` berarti pemindaian cepat dimatikan.
     pub quick_hours: Option<u32>,
+    /// Behavioural indicator thresholds (`behavior` line); record-only, never a response.
+    #[serde(skip)]
+    pub behavior: crate::behavior::BehaviorConfig,
     pub warnings: Vec<String>,
 }
 
@@ -34,6 +37,7 @@ impl Default for MonitorConfig {
             watch: BTreeSet::new(),
             exclude: BTreeSet::new(),
             quick_hours: Some(DEFAULT_QUICK_HOURS),
+            behavior: crate::behavior::BehaviorConfig::default(),
             warnings: Vec::new(),
         }
     }
@@ -148,6 +152,13 @@ pub fn parse(text: &str) -> MonitorConfig {
                     )),
                 },
             },
+            "behavior" => {
+                if let Err(error) = config.behavior.apply(value) {
+                    config
+                        .warnings
+                        .push(format!("Baris {number}: behavior diabaikan ({error})."));
+                }
+            }
             _ => config.warnings.push(format!(
                 "Baris {number}: entri tidak dikenal atau melebihi batas diabaikan."
             )),
@@ -164,6 +175,9 @@ pub fn render(config: &MonitorConfig) -> String {
     }
     for path in &config.exclude {
         out.push_str(&format!("exclude {}\n", path.display()));
+    }
+    if config.behavior != crate::behavior::BehaviorConfig::default() {
+        out.push_str(&config.behavior.render());
     }
     out.push_str(&match config.quick_hours {
         Some(hours) => format!("quick-scan {hours}\n"),

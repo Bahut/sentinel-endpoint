@@ -3,6 +3,8 @@ use std::{fs, io::Read, path::Path};
 
 pub fn report(state: &Path) -> Vec<String> {
     let mut lines = vec![format!("SENTINEL {}", env!("CARGO_PKG_VERSION"))];
+    // Weaknesses the collector heartbeat cannot show (stale/unreadable signatures, inactive on-access scanner).
+    let degraded = crate::desktop::protection(state).degraded;
     match service::read_heartbeat(state) {
         Ok(Some(beat)) => {
             let age = host::now().saturating_sub(beat.timestamp);
@@ -14,6 +16,8 @@ pub fn report(state: &Path) -> Vec<String> {
                 "scanner unavailable"
             } else if beat.coverage_loss > 0 || beat.last_scan_error.is_some() {
                 "running with coverage gaps"
+            } else if !degraded.is_empty() {
+                "watching with a reachable scanner, but protection is DEGRADED (see below)"
             } else {
                 "watching with a reachable scanner"
             };
@@ -28,6 +32,11 @@ pub fn report(state: &Path) -> Vec<String> {
         Ok(None) => lines.push("SENTINEL inotify: collector not running".into()),
         Err(error) => lines.push(format!("SENTINEL inotify: health unknown ({error})")),
     }
+    lines.extend(
+        degraded
+            .into_iter()
+            .map(|reason| format!("Degraded: {reason}")),
+    );
     for engine in [scan::Engine::Clamd, scan::Engine::Clamav] {
         let message = match engine.probe() {
             Ok(version) => version,

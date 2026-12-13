@@ -36,11 +36,14 @@ const protectionLabels = {
 };
 
 export function ProtectionBadge({ value }: { value: Protection }) {
-  const good = value.state === "watching";
+  // "Active" is only shown when the collector is watching AND nothing else weakens protection (stale or unreadable
+  // signatures, inactive on-access scanner). Otherwise the badge says so.
+  const degraded = value.state === "watching" && value.degraded.length > 0;
+  const good = value.state === "watching" && !degraded;
   const off = value.state === "offline" || value.state === "scanner_unavailable";
   const Icon = good ? ShieldCheck : off ? ShieldX : AlertTriangle;
   return <span className={`badge ${good ? "good" : off ? "critical" : "warning"}`}>
-    <Icon size={15} aria-hidden="true" />{protectionLabels[value.state]}
+    <Icon size={15} aria-hidden="true" />{degraded ? "Pemantauan terdegradasi" : protectionLabels[value.state]}
   </span>;
 }
 

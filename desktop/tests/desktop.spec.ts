@@ -8,7 +8,7 @@ const signature: EventRow = {
 };
 const protection: Protection = {
   state: "offline", heartbeat: null, age_seconds: null, error: null, database_version: null, database_built: null,
-  fanotify_mode: "configuration unavailable", fanotify_state: null,
+  fanotify_mode: "configuration unavailable", fanotify_state: null, degraded: [],
 };
 const snapshot = { timestamp: 1800000000, graph_status: "PipeWire graph unavailable", observations: [{
   kind: "video device", evidence: "open device descriptor; streaming not established",
@@ -235,4 +235,24 @@ test("settings update card checks on demand, shows notes, and never downloads or
   await expect(page.getByText("Tidak ada yang diunduh atau dipasang.")).toBeVisible();
   const commands = await page.evaluate(() => (globalThis as unknown as { testCalls: { command: string }[] }).testCalls.map(call => call.command));
   expect(commands).toEqual(["check_update"]);
+});
+
+test("a watching collector is not shown as fully active when signatures or clamonacc are degraded", async ({page}) => {
+  const beat = { engine: "clamd", engine_error: null, watched: 1, isolation_roots: 0, removable: 0, queued: 0, coverage_loss: 0, completed_scans: 1,
+    detections: 0, last_scan_error: null, roots: [], exclusions: [], config_warnings: [], quick_scan: "idle", last_quick_scan: 0, quick_scan_files: 0, subdirs: 3, subdirs_truncated: true };
+  const degraded = { ...protection, state: "watching" as const, heartbeat: beat, age_seconds: 3, database_version: 1, database_built: Math.floor(Date.now() / 1000) - 3600, fanotify_state: "active", degraded: ["Database signature berumur 200 jam (batas 72 jam); deteksi ancaman baru berkurang."] };
+  const overview = (value: Protection) => ({ page: "overview" as const, data: { protection: value, privacy: snapshot, performance: null, quarantine_count: 0, recent: [] } });
+  await page.addInitScript((records: View[]) => {
+    const state = globalThis as typeof globalThis & { isTauri: boolean; __TAURI_INTERNALS__: object; __TAURI_EVENT_PLUGIN_INTERNALS__: object };
+    state.isTauri = true;
+    state.__TAURI_INTERNALS__ = { transformCallback: () => 1, unregisterCallback: () => {},
+      invoke: async (command: string) => command.startsWith("plugin:event|") ? 1 : records[0] };
+    state.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
+  }, [overview(degraded)] as View[]);
+  await page.goto("/");
+  await expect(page.getByText("Pemantauan terdegradasi").first()).toBeVisible();
+  await expect(page.getByText("berumur 200 jam").first()).toBeVisible();
+  await expect(page.getByText("Subdirektori dipantau").first()).toBeVisible();
+  await expect(page.getByText("melebihi batas pemantauan").first()).toBeVisible();
+  await expect(page.getByText("Pemantauan aktif")).toHaveCount(0);
 });

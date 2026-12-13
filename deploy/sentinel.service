@@ -2,6 +2,9 @@
 Description=SENTINEL local endpoint monitor
 PartOf=graphical-session.target
 After=graphical-session-pre.target pipewire.service wireplumber.service
+# A permanently failing collector must end up visibly failed instead of restarting every 15 s forever.
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=simple

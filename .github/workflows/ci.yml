@@ -59,15 +59,19 @@ jobs:
     # Builds the portable archive and RPM from source in a clean Fedora container, inspects them, tests the installer
     # with fake binaries, and uploads the artifacts. It never creates a release or a tag.
     runs-on: ubuntu-latest
-    container: fedora:44
+    # base image pinned by digest (see docs/PACKAGING.md for how and when to update it)
+    container: fedora@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e
     steps:
       - name: Install build and inspection tools
         run: >
           dnf install -y git gcc rust cargo gtk3-devel webkit2gtk4.1-devel dbus-devel openssl-devel nodejs npm python3
-          rpm-build systemd-rpm-macros desktop-file-utils libappstream-glib rpmlint iproute curl cpio binutils tar gzip
+          rpm-build systemd-rpm-macros desktop-file-utils libappstream-glib rpmlint iproute curl cpio binutils tar gzip util-linux shadow-utils systemd
       - uses: actions/checkout@v6
-      - name: Installer tests (synthetic HOME, no systemd)
-        run: tests/packaging/portable-test.sh
+      - name: Installer tests (unprivileged user; the installer refuses root by design)
+        run: |
+          useradd -m tester
+          chown -R tester:tester .
+          su tester -c 'cd "$PWD" && git config --global --add safe.directory "$PWD" && tests/packaging/portable-test.sh'
       - name: Build archive and RPM
         run: |
           export SENTINEL_COMMIT=$(git rev-parse --short=12 HEAD)

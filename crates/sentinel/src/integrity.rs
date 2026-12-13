@@ -728,7 +728,137 @@ pub fn investigate(state: &Path) -> Result<Investigation> {
 
 #[cfg(test)]
 mod tests {
+
+    fn diff_kinds(before: &Baseline, after: &Baseline) -> Vec<String> {
+        differences(before, after)
+            .into_iter()
+            .map(|(kind, path)| format!("{kind}|{}", path.rsplit('/').next().unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn detects_creation_modification_deletion_mode_change_and_new_executables() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, body) in [("keep", "k"), ("edit", "e"), ("gone", "g"), ("perm", "p")] {
+            fs::write(dir.path().join(name), body).unwrap();
+        }
+        let scope = || vec![Scope::tree(dir.path().to_path_buf())];
+        let (before, _) = snapshot(scope(), None);
+        fs::write(dir.path().join("edit"), "changed").unwrap();
+        fs::remove_file(dir.path().join("gone")).unwrap();
+        fs::set_permissions(dir.path().join("perm"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(dir.path().join("fresh"), "#!/bin/sh\n").unwrap();
+        fs::set_permissions(dir.path().join("fresh"), fs::Permissions::from_mode(0o755)).unwrap();
+        let (after, _) = snapshot(scope(), Some(&before));
+        let mut kinds = diff_kinds(&before, &after);
+        kinds.sort();
+        assert_eq!(
+            kinds,
+            [
+                "changed|edit",
+                "changed|perm",
+                "missing or unreadable|gone",
+                "new|fresh"
+            ]
+        );
+        // a new executable is reported with its executable mode; nothing is ever accepted automatically
+        assert_eq!(
+            after[dir.path().join("fresh").to_str().unwrap()].mode & 0o111,
+            0o111
+        );
+        assert!(!diff_kinds(&before, &before).iter().any(|_| true));
+    }
+
+    #[test]
+    fn a_file_that_becomes_unreadable_is_never_reported_clean() {
+        if host::uid() == 0 {
+            return; // root ignores mode bits
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let secret = dir.path().join("secret");
+        fs::write(&secret, "data").unwrap();
+        let scope = || vec![Scope::tree(dir.path().to_path_buf())];
+        let (before, unavailable) = snapshot(scope(), None);
+        assert_eq!(unavailable, 0);
+        fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).unwrap();
+        let (after, unavailable) = snapshot(scope(), Some(&before));
+        assert_eq!(unavailable, 1, "the unreadable file is counted");
+        assert_eq!(
+            diff_kinds(&before, &after),
+            ["missing or unreadable|secret"]
+        );
+        // a file unreadable at baseline time is counted too, so "0 differences" is never shown without the gap
+        let (baseline_with_gap, gap) = snapshot(scope(), None);
+        assert_eq!(gap, 1);
+        assert!(!baseline_with_gap.contains_key(secret.to_str().unwrap()));
+    }
+
+    #[test]
+    fn corrupted_or_foreign_baselines_are_errors_not_clean_results() {
+        let state = tempfile::tempdir().unwrap();
+        let path = state.path().join("baseline.json");
+        assert!(
+            check(state.path())
+                .unwrap_err()
+                .to_string()
+                .contains("no readable baseline")
+        );
+        for bad in [
+            &b""[..],
+            b"{",
+            b"not json",
+            b"[1,2,3]",
+            b"null",
+            b"{\"/etc/x\": 5}",
+            b"{\"/etc/x\": {\"mode\": \"rw\"}}",
+            b"{\"schema\": 99, \"entries\": {}}",
+            &[0xff, 0xfe, 0x00],
+        ] {
+            fs::write(&path, bad).unwrap();
+            assert!(
+                check(state.path()).is_err(),
+                "{:?}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+        // oversized baseline and a symlinked baseline are refused
+        fs::write(&path, vec![b' '; 9 * 1024 * 1024]).unwrap();
+        assert!(check(state.path()).is_err());
+        fs::remove_file(&path).unwrap();
+        let target = state.path().join("elsewhere.json");
+        fs::write(&target, "{}").unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert!(check(state.path()).is_err());
+    }
+
+    #[test]
+    fn a_failed_replacement_keeps_the_previous_baseline() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        host::private_dir(&state).unwrap();
+        let home = tempfile::tempdir().unwrap();
+        fs::write(home.path().join("f"), "one").unwrap();
+        let roots = || vec![Scope::tree(home.path().join("f"))];
+        initialize_with(&state, false, roots()).unwrap();
+        let first = fs::read(state.join("baseline.json")).unwrap();
+        fs::write(home.path().join("f"), "two").unwrap();
+        // the archive location is blocked by a regular file: the replacement must fail before touching the baseline
+        fs::write(state.join("baseline-history"), "block").unwrap();
+        assert!(initialize_with(&state, true, roots()).is_err());
+        assert_eq!(fs::read(state.join("baseline.json")).unwrap(), first);
+        // a leftover staging file from an interrupted write does not affect later operations
+        fs::write(state.join(".tmpINTERRUPTED"), "partial").unwrap();
+        fs::remove_file(state.join("baseline-history")).unwrap();
+        assert!(initialize_with(&state, true, roots()).is_ok());
+        assert_eq!(
+            fs::read_dir(state.join("baseline-history"))
+                .unwrap()
+                .count(),
+            1
+        );
+    }
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn requires_both_content_and_mode_to_match_package_metadata() {

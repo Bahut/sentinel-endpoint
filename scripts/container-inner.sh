@@ -7,4 +7,5 @@ rm -rf /build && mkdir /build && cp -a /src/. /build/ && cd /build
 export CARGO_HOME=/tmp/cargo
 DIST_DIR=/out scripts/build-portable.sh
 DIST_DIR=/out scripts/build-rpm.sh /out
+{ echo "built-from-commit: ${SENTINEL_COMMIT:-unknown}"; echo "source-date-epoch: ${SOURCE_DATE_EPOCH:-unset}"; . /etc/os-release; echo "os: $PRETTY_NAME"; rpm -q rust cargo gcc rpm-build glibc webkit2gtk4.1-devel gtk3-devel; echo "node: $(node --version) npm: $(npm --version)"; } > /out/BUILD-INFO.txt
 chown -R "$HOST_UID:$HOST_UID" /out

@@ -8,6 +8,7 @@ export function Coverage({ protection }: { protection: Protection }) {
   return <Section title="Cakupan pemantauan" right={<ProtectionBadge value={protection} />}>
     {beat ? <div className="facts">
       <div><span>Direktori dipantau</span><strong>{beat.watched}</strong></div>
+      <div><span>Subdirektori dipantau</span><strong>{beat.subdirs}{beat.subdirs_truncated ? " (dibatasi)" : ""}</strong></div>
       <div><span>Direktori isolasi otomatis</span><strong>{beat.isolation_roots}</strong></div>
       <div><span>Mount lepas terpantau</span><strong>{beat.removable}</strong></div>
       <div><span>Antrean / laporan celah</span><strong>{beat.queued} / {beat.coverage_loss}</strong></div>
@@ -15,6 +16,8 @@ export function Coverage({ protection }: { protection: Protection }) {
     </div> : <Empty>{protection.error ?? "Heartbeat kolektor tidak tersedia."}</Empty>}
     {beat?.engine_error && <p className="notice critical">{beat.engine_error}</p>}
     {beat?.last_scan_error && <p className="notice warning">{beat.last_scan_error}</p>}
+    {beat?.subdirs_truncated && <p className="notice warning">Jumlah subdirektori melebihi batas pemantauan; sisanya hanya tercakup pemindaian cepat berkala.</p>}
+    {protection.degraded.map(reason => <p key={reason} className="notice warning">{reason}</p>)}
     <p className="panel-note">Clamonacc: {protection.fanotify_state ?? unavailable} · {protection.fanotify_mode}.
       Status aktif tidak memverifikasi cakupan setiap tanda fanotify.</p>
   </Section>;

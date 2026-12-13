@@ -21,6 +21,7 @@ const METADATA_LIMIT: u64 = 1 << 20;
 const ARTIFACT_LIMIT: u64 = 400 << 20;
 const NOTES_LIMIT: usize = 4000;
 const SUMS_LIMIT: u64 = 64 << 10;
+const CURL: &str = "/usr/bin/curl";
 
 /// Semantic version (major.minor.patch with optional pre-release; build metadata is ignored).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -268,15 +269,14 @@ pub fn evaluate(current: &str, json: &[u8]) -> Result<Outcome> {
     })
 }
 
-/// Read at most `limit` bytes from a child's stdout; fail when more arrives.
-fn capped_curl(
-    url: &str,
-    limit: u64,
-    timeout: u32,
-    output: Option<&Path>,
-) -> Result<Vec<u8>, FetchError> {
-    let mut command = Command::new("curl");
+/// The curl invocation. Hardened against environment influence: absolute program path (no PATH lookup), `-q` (ignore
+/// ~/.curlrc) and a cleared environment, so proxy, CA-bundle, `CURL_*` and `LD_*` variables cannot redirect the
+/// request or weaken TLS. Consequence: proxies configured only through environment variables are not honoured.
+fn curl_command(url: &str, limit: u64, timeout: u32) -> Command {
+    let mut command = Command::new(CURL);
     command
+        .env_clear()
+        .arg("-q")
         .args([
             "--silent",
             "--show-error",
@@ -304,6 +304,17 @@ fn capped_curl(
         .stdin(Stdio::null())
         .stderr(Stdio::piped())
         .stdout(Stdio::piped());
+    command
+}
+
+/// Read at most `limit` bytes from a child's stdout; fail when more arrives.
+fn capped_curl(
+    url: &str,
+    limit: u64,
+    timeout: u32,
+    output: Option<&Path>,
+) -> Result<Vec<u8>, FetchError> {
+    let mut command = curl_command(url, limit, timeout);
     let mut child = command
         .spawn()
         .map_err(|e| FetchError::Offline(format!("curl is unavailable: {e}")))?;
@@ -671,6 +682,28 @@ mod tests {
         ));
         assert!(!asset_matches(&pattern, "sentinel-0.9.1-1.fc44.x86_64.rpm"));
         assert!(asset_matches("a.tar.gz", "a.tar.gz") && !asset_matches("a.tar.gz", "b.tar.gz"));
+    }
+
+    #[test]
+    fn curl_runs_by_absolute_path_with_a_cleared_environment_and_https_only() {
+        let command = curl_command("https://example.invalid/x", 100, 3);
+        assert_eq!(command.get_program(), "/usr/bin/curl");
+        let args: Vec<_> = command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args[0], "-q", "ignore ~/.curlrc");
+        let at = |flag: &str| {
+            args.iter()
+                .position(|a| a == flag)
+                .map(|i| args[i + 1].clone())
+        };
+        assert_eq!(at("--proto").as_deref(), Some("=https"));
+        assert_eq!(at("--proto-redir").as_deref(), Some("=https"));
+        assert_eq!(at("--max-filesize").as_deref(), Some("100"));
+        assert!(args.contains(&"--tlsv1.2".to_owned()));
+        // env_clear: Command reports no inherited variables (get_envs lists only explicit changes, here none)
+        assert_eq!(command.get_envs().count(), 0);
     }
 
     #[test]

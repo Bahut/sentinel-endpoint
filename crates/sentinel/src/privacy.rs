@@ -271,6 +271,10 @@ struct NetSock {
 
 fn proc_net_addr(text: &str) -> Option<(IpAddr, u16)> {
     let (address, port) = text.split_once(':')?;
+    // Byte-index slicing below needs ASCII hex; a multi-byte character used to panic here (found by malformed-input tests).
+    if !address.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
     let port = u16::from_str_radix(port, 16).ok()?;
     // Kernel mencetak setiap kata 32-bit dalam urutan host (little-endian pada x86).
     let word = |chunk: &str| u32::from_str_radix(chunk, 16).ok().map(u32::swap_bytes);
@@ -286,6 +290,11 @@ fn proc_net_addr(text: &str) -> Option<(IpAddr, u16)> {
         _ => return None,
     };
     Some((ip.to_canonical(), port))
+}
+
+#[cfg(test)]
+pub(crate) fn parse_proc_net_for_test(text: &str) -> usize {
+    parse_proc_net(text, "tcp").len() + parse_proc_net(text, "tcp6").len()
 }
 
 fn parse_proc_net(text: &str, proto: &'static str) -> Vec<NetSock> {
@@ -711,6 +720,16 @@ mod tests {
    3: 0100007F:170C 0100007F:C351 01 00000000:00000000 00:00000000 00000000  1000        0 7004 1 0
    4: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 7005 1 0
 ";
+
+    #[test]
+    fn proc_net_addresses_with_non_ascii_bytes_are_rejected_without_panicking() {
+        // 32 bytes long but containing a 3-byte character: slicing at byte offsets used to panic
+        let bad = format!("{}€{}:0050", "0".repeat(14), "0".repeat(15));
+        assert_eq!(bad.len() - 5, 32);
+        assert!(proc_net_addr(&bad).is_none());
+        assert!(proc_net_addr("0100007F:1F90").is_some());
+        assert!(proc_net_addr("+100007F:1F90").is_none());
+    }
 
     #[test]
     fn proc_net_parsing_handles_ipv4_ipv6_and_v4_mapped_addresses() {

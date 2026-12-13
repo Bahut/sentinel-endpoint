@@ -5,7 +5,7 @@
 %global _build_id_links none
 
 Name:           sentinel
-Version:        0.8.0
+Version:        0.9.0
 Release:        1%{?dist}
 Summary:        Local endpoint monitoring, privacy and incident investigation
 License:        MIT AND Apache-2.0 AND BSD-3-Clause AND ISC AND MPL-2.0 AND Unicode-3.0 AND Zlib AND Unlicense AND 0BSD AND CC0-1.0 AND BSL-1.0
@@ -87,5 +87,8 @@ install -m 0644 share/doc/sentinel/* %{buildroot}%{_docdir}/%{name}/
 %systemd_postun sentinel-system.timer
 
 %changelog
+* Mon Dec 14 2026 SENTINEL contributors - 0.9.0-1
+- Security audit and protection hardening (see CHANGELOG)
+
 * Tue Dec 08 2026 SENTINEL contributors - 0.8.0-1
 - First RPM: CLI, desktop application, launcher, AppStream metadata, user collector unit and optional system sampler units (all disabled)

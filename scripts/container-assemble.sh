@@ -9,7 +9,7 @@ epoch=$(git -C "$repo" log -1 --format=%ct); commit=$(git -C "$repo" rev-parse -
 src=$(mktemp -d); trap 'rm -rf -- "$src"' EXIT
 (cd "$repo" && git ls-files -co --exclude-standard -z | tar --null -T - -cf - | tar -C "$src" -xf -)
 docker run --rm -v "$src:/src:ro" -v "$bins:/bins:ro" -v "$third:/third.txt:ro" -v "$out:/out" \
-    -e SOURCE_DATE_EPOCH="$epoch" -e SENTINEL_COMMIT="$commit" -e HOST_UID="$(id -u)" fedora:44 bash -c '
+    -e SOURCE_DATE_EPOCH="$epoch" -e SENTINEL_COMMIT="$commit" -e HOST_UID="$(id -u)" "${FEDORA_IMAGE:-fedora@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e}" bash -c '
 set -euo pipefail
 dnf install -y -q git rpm-build systemd-rpm-macros tar gzip python3 >/dev/null
 cp -a /src /build && cd /build

@@ -1,4 +1,4 @@
-use crate::{config, health, host, incidents, integrity, privacy, scan};
+use crate::{behavior, config, health, host, incidents, integrity, privacy, scan};
 use anyhow::{Context, Result};
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -37,6 +37,10 @@ pub struct Heartbeat {
     pub quick_scan: String,
     pub last_quick_scan: u64,
     pub quick_scan_files: u64,
+    /// Subdirectories of the watched roots that are watched too (depth ≤ 3, bounded).
+    pub subdirs: usize,
+    /// True when a root has more subdirectories than the bounds allow; the rest is covered by quick scans only.
+    pub subdirs_truncated: bool,
 }
 
 pub fn read_heartbeat(state: &Path) -> Result<Option<Heartbeat>> {
@@ -77,7 +81,7 @@ pub fn run(
         signal_hook::flag::register(signal, Arc::clone(&stop))?;
     }
     let dropped = Arc::new(AtomicBool::new(false));
-    let (send, receive) = mpsc::sync_channel::<notify::Result<Event>>(128);
+    let (send, receive) = mpsc::sync_channel::<notify::Result<Event>>(4096);
     let overflow = Arc::clone(&dropped);
     let mut watcher = notify::recommended_watcher(move |event| {
         if send.try_send(event).is_err() {
@@ -109,9 +113,23 @@ pub fn run(
     let mut prior_privacy = BTreeSet::new();
     let mut perf_recorded = BTreeMap::new();
     let mut pending = BTreeMap::new();
+    let mut detector = behavior::Detector::new(config::MonitorConfig::default().behavior);
     let mut clean_versions = BTreeMap::new();
     let mut engine_version = None;
     let mut last_scan = Instant::now();
+    let pace = pacing(engine);
+    let mut first_refresh_done = false;
+    let isolation_warnings: Vec<String> = isolation
+        .cross_device_roots(state)
+        .iter()
+        .map(|root| {
+            format!(
+                "Isolasi otomatis di {} akan gagal: direktori itu berada di filesystem berbeda dari direktori state (rename lintas filesystem tidak mungkin); berkas hanya disalin ke karantina.",
+                host::safe(&root.to_string_lossy())
+            )
+        })
+        .collect();
+    QUEUE_CAP.store(pace.queue_cap, Ordering::Relaxed);
     if let Err(error) = health::record_previous_boot(state) {
         eprintln!("Previous boot report: {error:#}");
     }
@@ -144,13 +162,32 @@ pub fn run(
                 .chain(monitor.exclude.iter().cloned())
                 .collect();
             quick_hours = monitor.quick_hours;
-            heartbeat.config_warnings = monitor.warnings.iter().take(8).cloned().collect();
+            detector.set_config(monitor.behavior);
+            heartbeat.config_warnings = isolation_warnings
+                .iter()
+                .chain(monitor.warnings.iter())
+                .take(8)
+                .cloned()
+                .collect();
             heartbeat.exclusions = exclusions
                 .iter()
                 .take(32)
                 .map(|p| host::safe(&p.to_string_lossy()))
                 .collect();
-            let added = refresh(&mut watcher, &mut watched, &downloads, &media, &exclusions);
+            let (added, subdirs, truncated) =
+                refresh_with(&mut watcher, &mut watched, &downloads, &media, &exclusions);
+            heartbeat.subdirs = subdirs;
+            heartbeat.subdirs_truncated = truncated;
+            if first_refresh_done {
+                // New subdirectories (an archive being extracted, a new project folder): scan what is already inside.
+                for dir in added
+                    .iter()
+                    .filter(|dir| !downloads.contains(*dir) && !media.contains(*dir))
+                {
+                    seed_dir(&mut pending, dir, state, &exclusions);
+                }
+            }
+            first_refresh_done = true;
             for mount in media.iter().filter(|mount| {
                 watched.contains_key(*mount) && (!mounts.contains(*mount) || added.contains(*mount))
             }) {
@@ -180,9 +217,13 @@ pub fn run(
         }
         if now >= next_heartbeat {
             heartbeat.timestamp = host::now();
-            heartbeat.watched = watched.len();
+            heartbeat.watched = watched
+                .keys()
+                .filter(|path| downloads.contains(*path) || mounts.contains(*path))
+                .count();
             heartbeat.roots = watched
                 .keys()
+                .filter(|path| downloads.contains(*path) || mounts.contains(*path))
                 .take(32)
                 .map(|p| host::safe(&p.to_string_lossy()))
                 .collect();
@@ -264,56 +305,81 @@ pub fn run(
             }
             next_incidents = now + Duration::from_secs(60);
         }
-        if heartbeat.engine_error.is_none()
-            && last_scan.elapsed() >= Duration::from_secs(5)
-            && let Some(path) = pending
-                .iter()
-                .find(|(_, due)| now >= **due)
-                .map(|(path, _): (&PathBuf, &Instant)| path.clone())
-        {
-            pending.remove(&path);
-            let before = file_version(&path);
-            let deduplicate = rules.is_none()
-                && before.is_some_and(|version| version.4 != 0)
-                && !mounts.iter().any(|mount| path.starts_with(mount));
-            if before.is_none() || (deduplicate && clean_versions.get(&path) == before.as_ref()) {
-                continue;
-            }
-            if watched.keys().any(|root| path.starts_with(root)) {
-                match scan::scan_event(state, &path, engine, rules, isolation) {
-                    Ok(detected) => {
-                        heartbeat.completed_scans += 1;
-                        heartbeat.detections += u64::from(detected);
-                        heartbeat.last_scan_error = None;
-                        if !detected
-                            && deduplicate
-                            && before == file_version(&path)
-                            && let Some(version) = before
-                        {
-                            if clean_versions.len() >= 256 {
-                                clean_versions.clear();
+        if heartbeat.engine_error.is_none() && last_scan.elapsed() >= pace.gap {
+            let pass = Instant::now();
+            let mut handled = 0;
+            while handled < pace.per_pass && (handled == 0 || pass.elapsed() < pace.pass_budget) {
+                let due_now = Instant::now();
+                let Some(path) = pending
+                    .iter()
+                    .find(|(_, due)| due_now >= **due)
+                    .map(|(path, _): (&PathBuf, &Instant)| path.clone())
+                else {
+                    break;
+                };
+                handled += 1;
+                pending.remove(&path);
+                let before = file_version(&path);
+                let deduplicate = rules.is_none()
+                    && before.is_some_and(|version| version.4 != 0)
+                    && !mounts.iter().any(|mount| path.starts_with(mount));
+                if before.is_none() || (deduplicate && clean_versions.get(&path) == before.as_ref())
+                {
+                    handled -= 1; // a skipped file is not a scan: it neither uses the pass allowance nor the pacing gap
+                    continue;
+                }
+                if watched.keys().any(|root| path.starts_with(root)) {
+                    match scan::scan_event(state, &path, engine, rules, isolation) {
+                        Ok(detected) => {
+                            heartbeat.completed_scans += 1;
+                            heartbeat.detections += u64::from(detected);
+                            heartbeat.last_scan_error = None;
+                            if !detected
+                                && deduplicate
+                                && before == file_version(&path)
+                                && let Some(version) = before
+                            {
+                                if clean_versions.len() >= 256 {
+                                    clean_versions.clear();
+                                }
+                                clean_versions.insert(path.clone(), version);
                             }
-                            clean_versions.insert(path.clone(), version);
                         }
-                    }
-                    Err(error)
-                        if error
-                            .downcast_ref::<std::io::Error>()
-                            .is_some_and(|err| err.kind() == std::io::ErrorKind::WouldBlock) =>
-                    {
-                        // A manual scan/restore owns the shared lock. Retry without losing the event.
-                        schedule(&mut pending, path);
-                    }
-                    Err(error) => {
-                        eprintln!("Automatic scan: {error:#}");
-                        heartbeat.last_scan_error = Some(host::safe(&error.to_string()));
+                        Err(error)
+                            if error.downcast_ref::<std::io::Error>().is_some_and(|err| {
+                                err.kind() == std::io::ErrorKind::WouldBlock
+                            }) =>
+                        {
+                            // A manual scan/restore owns the shared lock. Retry without losing the event.
+                            schedule(&mut pending, path);
+                        }
+                        Err(error) => {
+                            eprintln!("Automatic scan: {error:#}");
+                            heartbeat.last_scan_error = Some(host::safe(&error.to_string()));
+                        }
                     }
                 }
             }
-            last_scan = Instant::now();
+            if handled > 0 {
+                last_scan = Instant::now();
+            }
         }
-        match receive.recv_timeout(Duration::from_secs(1)) {
+        // Wake quickly while files are waiting so queued scans start on time; otherwise idle at 1 s.
+        let wait = if pending.is_empty() {
+            Duration::from_secs(1)
+        } else {
+            Duration::from_millis(100)
+        };
+        match receive.recv_timeout(wait) {
             Ok(Ok(event)) => {
+                if matches!(
+                    event.kind,
+                    EventKind::Create(notify::event::CreateKind::Folder)
+                ) && next_refresh > now + Duration::from_secs(2)
+                {
+                    next_refresh = now + Duration::from_secs(2); // watch a new subdirectory within ~2 s, not up to 15 s
+                }
+                observe_behavior(&mut detector, &event, state, &watched, &exclusions);
                 heartbeat.coverage_loss +=
                     u64::from(enqueue(&mut pending, event, state, &watched, &exclusions));
             }
@@ -349,6 +415,11 @@ fn media_roots() -> Vec<PathBuf> {
         .collect()
 }
 
+#[cfg(test)]
+pub(crate) fn removable_mounts_for_test(text: &str) -> usize {
+    removable_mounts(text, &[PathBuf::from("/run/media/u")]).len()
+}
+
 fn removable_mounts(text: &str, bases: &[PathBuf]) -> BTreeSet<PathBuf> {
     text.lines()
         .filter_map(|line| {
@@ -376,6 +447,69 @@ fn removable_mounts(text: &str, bases: &[PathBuf]) -> BTreeSet<PathBuf> {
         .collect()
 }
 
+/// Subdirectories are watched one by one (inotify is not recursive) so that files written inside extracted archives or
+/// project folders are scanned like files in the root. Bounds protect the inotify watch limit and the 15 s refresh cost:
+/// depth 3, 256 per root, 5000 entries visited; hidden directories and well-known build/cache directories are skipped.
+const SUBDIR_DEPTH: usize = 3;
+const SUBDIRS_PER_ROOT: usize = 256;
+const WALK_BUDGET: usize = 5000;
+const SKIPPED_DIRS: &[&str] = &["node_modules", "target", "__pycache__", "venv"];
+
+/// Returns the subdirectories of `root` to watch and whether a bound cut the list short.
+fn subdirectories(root: &Path, exclusions: &[PathBuf]) -> (Vec<PathBuf>, bool) {
+    let mut found = Vec::new();
+    let mut visited = 0;
+    let mut truncated = false;
+    let walk = walkdir::WalkDir::new(root)
+        .min_depth(1)
+        .max_depth(SUBDIR_DEPTH)
+        .follow_links(false)
+        .follow_root_links(false)
+        .same_file_system(true)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_entry(|entry| {
+            entry.file_type().is_dir()
+                && !entry.file_name().as_encoded_bytes().starts_with(b".")
+                && !SKIPPED_DIRS.iter().any(|name| entry.file_name() == *name)
+                && !exclusions
+                    .iter()
+                    .any(|excluded| entry.path().starts_with(excluded))
+        });
+    for entry in walk {
+        visited += 1;
+        let Ok(entry) = entry else { continue };
+        if visited > WALK_BUDGET || found.len() >= SUBDIRS_PER_ROOT {
+            truncated = true;
+            break;
+        }
+        found.push(entry.into_path());
+    }
+    (found, truncated)
+}
+
+/// Existing regular files of a freshly watched subdirectory: files written before the watch existed would otherwise be missed.
+fn seed_dir(
+    pending: &mut BTreeMap<PathBuf, Instant>,
+    dir: &Path,
+    state: &Path,
+    exclusions: &[PathBuf],
+) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten().take(64) {
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|kind| kind.is_file())
+            && eligible(&path, state, exclusions)
+            && !schedule(pending, path)
+        {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
 fn refresh(
     watcher: &mut impl Watcher,
     watched: &mut BTreeMap<PathBuf, (u64, u64)>,
@@ -383,6 +517,17 @@ fn refresh(
     media: &BTreeSet<PathBuf>,
     exclusions: &[PathBuf],
 ) -> BTreeSet<PathBuf> {
+    refresh_with(watcher, watched, downloads, media, exclusions).0
+}
+
+/// Like `refresh`, also reporting how many subdirectories are watched and whether any root hit a bound.
+fn refresh_with(
+    watcher: &mut impl Watcher,
+    watched: &mut BTreeMap<PathBuf, (u64, u64)>,
+    downloads: &[PathBuf],
+    media: &BTreeSet<PathBuf>,
+    exclusions: &[PathBuf],
+) -> (BTreeSet<PathBuf>, usize, bool) {
     let roots: BTreeMap<PathBuf, (u64, u64)> = downloads
         .iter()
         .chain(media)
@@ -394,6 +539,22 @@ fn refresh(
             Some((path.clone(), (md.dev(), md.ino())))
         })
         .collect();
+    let mut targets = roots.clone();
+    let (mut subdirs, mut truncated) = (0, false);
+    for root in roots.keys() {
+        let (found, cut) = subdirectories(root, exclusions);
+        truncated |= cut;
+        for dir in found {
+            let Ok(file) = host::open_at(libc::AT_FDCWD, &dir, libc::O_PATH | libc::O_DIRECTORY, 0)
+            else {
+                continue;
+            };
+            let Ok(md) = file.metadata() else { continue };
+            subdirs += 1;
+            targets.insert(dir, (md.dev(), md.ino()));
+        }
+    }
+    let roots = targets;
     let stale = watched
         .iter()
         .filter(|(path, identity)| roots.get(*path) != Some(*identity))
@@ -419,7 +580,7 @@ fn refresh(
             ),
         }
     }
-    added
+    (added, subdirs, truncated)
 }
 
 fn seed_mount(
@@ -463,12 +624,94 @@ fn eligible(path: &Path, state: &Path, exclusions: &[PathBuf]) -> bool {
         )
 }
 
+/// How fast queued files are scanned. The one-shot `clamscan` engine loads the whole signature database per file (about
+/// 16 CPU-seconds and ~1 GiB), so it stays at one file per 5 s; with `clamd` a scan costs milliseconds, and the same
+/// throttle left a burst of new files (archive extraction, a dropper writing many files) unscanned for minutes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Pacing {
+    gap: Duration,
+    per_pass: usize,
+    pass_budget: Duration,
+    queue_cap: usize,
+}
+
+fn pacing(engine: scan::Engine) -> Pacing {
+    match engine {
+        scan::Engine::Clamav => Pacing {
+            gap: Duration::from_secs(5),
+            per_pass: 1,
+            pass_budget: Duration::ZERO,
+            queue_cap: 128,
+        },
+        scan::Engine::Clamd => Pacing {
+            gap: Duration::ZERO,
+            per_pass: 32,
+            pass_budget: Duration::from_millis(400),
+            queue_cap: 2048,
+        },
+    }
+}
+
+static QUEUE_CAP: AtomicUsize = AtomicUsize::new(128);
+
 fn schedule(pending: &mut BTreeMap<PathBuf, Instant>, path: PathBuf) -> bool {
-    if pending.len() >= 128 && !pending.contains_key(&path) {
+    if pending.len() >= QUEUE_CAP.load(Ordering::Relaxed) && !pending.contains_key(&path) {
         return false;
     }
     pending.insert(path, Instant::now() + Duration::from_secs(3));
     true
+}
+
+/// Feed a watched-directory write/create event to the behavioural detector and record any indicator (record-only).
+fn observe_behavior(
+    detector: &mut behavior::Detector,
+    event: &Event,
+    state: &Path,
+    watched: &BTreeMap<PathBuf, (u64, u64)>,
+    exclusions: &[PathBuf],
+) {
+    let Some(path) = written_path(event) else {
+        return;
+    };
+    if !path
+        .parent()
+        .is_some_and(|parent| watched.contains_key(parent))
+        || !eligible(path, state, exclusions)
+    {
+        return;
+    }
+    let Ok(md) = path.symlink_metadata() else {
+        return;
+    };
+    if !md.is_file() {
+        return;
+    }
+    let executable = std::os::unix::fs::MetadataExt::mode(&md) & 0o111 != 0;
+    for indicator in detector.observe(host::now(), path, executable) {
+        let record = serde_json::json!({
+            "category": "behavior_indicator", "timestamp_epoch": host::now(),
+            "kind": indicator.kind, "confidence": indicator.confidence, "count": indicator.count,
+            "window_secs": indicator.window_secs, "directories": indicator.directories,
+            "explanation": indicator.explanation, "limitations": indicator.limitations,
+            "suppressed": indicator.suppressed,
+        });
+        if let Err(error) = host::record(state, "events.jsonl", record) {
+            eprintln!("Behaviour indicator not recorded: {error:#}");
+        }
+    }
+}
+
+fn written_path(event: &Event) -> Option<&Path> {
+    use notify::event::{AccessKind, AccessMode, ModifyKind, RenameMode};
+    match event.kind {
+        EventKind::Access(AccessKind::Close(AccessMode::Write)) => event.paths.first(),
+        EventKind::Modify(
+            ModifyKind::Name(RenameMode::To | RenameMode::Both) | ModifyKind::Data(_),
+        )
+        | EventKind::Create(_) => event.paths.last(),
+        _ => None,
+    }
+    .map(PathBuf::as_path)
 }
 
 fn enqueue(
@@ -478,15 +721,7 @@ fn enqueue(
     watched: &BTreeMap<PathBuf, (u64, u64)>,
     exclusions: &[PathBuf],
 ) -> bool {
-    use notify::event::{AccessKind, AccessMode, ModifyKind, RenameMode};
-    let candidate = match event.kind {
-        EventKind::Access(AccessKind::Close(AccessMode::Write)) => event.paths.first(),
-        EventKind::Modify(
-            ModifyKind::Name(RenameMode::To | RenameMode::Both) | ModifyKind::Data(_),
-        )
-        | EventKind::Create(_) => event.paths.last(),
-        _ => None,
-    };
+    let candidate = written_path(&event);
     if let Some(path) = candidate
         && path
             .parent()
@@ -503,6 +738,125 @@ fn enqueue(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn subdirectories_are_found_within_bounds_and_skip_hidden_heavy_symlinked_and_excluded_trees() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for path in [
+            "a/b/c/d",
+            "x",
+            "node_modules/pkg",
+            ".git/objects",
+            "keep/inner",
+            "skip/inner",
+        ] {
+            fs::create_dir_all(root.join(path)).unwrap();
+        }
+        fs::write(root.join("file.txt"), "f").unwrap();
+        std::os::unix::fs::symlink("/", root.join("link")).unwrap();
+        let (found, cut) = subdirectories(root, &[root.join("skip")]);
+        let rel: Vec<_> = found
+            .iter()
+            .map(|p| p.strip_prefix(root).unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            rel,
+            ["a", "a/b", "a/b/c", "keep", "keep/inner", "x"],
+            "depth 3, no hidden/heavy/symlink/excluded"
+        );
+        assert!(!cut);
+        // the per-root cap bounds the list and reports truncation
+        for i in 0..SUBDIRS_PER_ROOT + 20 {
+            fs::create_dir(root.join(format!("many-{i:04}"))).unwrap();
+        }
+        let (found, cut) = subdirectories(root, &[]);
+        assert_eq!(found.len(), SUBDIRS_PER_ROOT);
+        assert!(cut);
+    }
+
+    #[test]
+    fn refresh_watches_subdirectories_and_counts_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("watch");
+        fs::create_dir_all(root.join("sub/deeper")).unwrap();
+        let mut watcher = notify::recommended_watcher(|_: notify::Result<Event>| {}).unwrap();
+        let mut watched = BTreeMap::new();
+        let (added, subdirs, cut) = refresh_with(
+            &mut watcher,
+            &mut watched,
+            std::slice::from_ref(&root),
+            &BTreeSet::new(),
+            &[],
+        );
+        assert_eq!((subdirs, cut), (2, false));
+        assert!(
+            added.contains(&root)
+                && added.contains(&root.join("sub"))
+                && added.contains(&root.join("sub/deeper"))
+        );
+        // a directory created later is picked up by the next refresh and only that one is "added"
+        fs::create_dir(root.join("sub/new")).unwrap();
+        let (added, subdirs, _) = refresh_with(
+            &mut watcher,
+            &mut watched,
+            std::slice::from_ref(&root),
+            &BTreeSet::new(),
+            &[],
+        );
+        assert_eq!(subdirs, 3);
+        assert_eq!(
+            added.into_iter().collect::<Vec<_>>(),
+            [root.join("sub/new")]
+        );
+        // a removed directory is unwatched
+        fs::remove_dir(root.join("sub/new")).unwrap();
+        refresh_with(
+            &mut watcher,
+            &mut watched,
+            std::slice::from_ref(&root),
+            &BTreeSet::new(),
+            &[],
+        );
+        assert!(!watched.contains_key(&root.join("sub/new")));
+    }
+
+    #[test]
+    fn seeding_a_new_subdirectory_queues_only_its_regular_files() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.bin"), "a").unwrap();
+        fs::create_dir(dir.path().join("inner")).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", dir.path().join("link")).unwrap();
+        let mut pending = BTreeMap::new();
+        seed_dir(
+            &mut pending,
+            dir.path(),
+            Path::new("/nonexistent-state"),
+            &[],
+        );
+        assert_eq!(
+            pending.keys().collect::<Vec<_>>(),
+            [&dir.path().join("a.bin")]
+        );
+    }
+
+    #[test]
+    fn clamd_is_paced_for_bursts_and_the_one_shot_engine_keeps_its_throttle() {
+        let one_shot = pacing(scan::Engine::Clamav);
+        assert_eq!(
+            (one_shot.gap, one_shot.per_pass, one_shot.queue_cap),
+            (Duration::from_secs(5), 1, 128)
+        );
+        let daemon = pacing(scan::Engine::Clamd);
+        assert_eq!(daemon.gap, Duration::ZERO);
+        // a burst of 300 files must be drainable within a few seconds of scan time, not minutes
+        let passes = 300_usize.div_ceil(daemon.per_pass);
+        assert!(
+            passes as u64 * daemon.pass_budget.as_millis() as u64 <= 4_000,
+            "{passes} passes"
+        );
+        assert!(daemon.queue_cap >= 2048 && daemon.queue_cap > one_shot.queue_cap);
+    }
+
     use super::*;
 
     #[test]

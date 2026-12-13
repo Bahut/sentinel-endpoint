@@ -10,10 +10,11 @@ export type Protection = {
     detections: number; last_scan_error: string | null;
     roots: string[]; exclusions: string[]; config_warnings: string[];
     quick_scan: string; last_quick_scan: number; quick_scan_files: number;
+    subdirs: number; subdirs_truncated: boolean;
   } | null;
   age_seconds: number | null; error: string | null; database_version: number | null;
   database_built: number | null;
-  fanotify_mode: string; fanotify_state: string | null;
+  fanotify_mode: string; fanotify_state: string | null; degraded: string[];
 };
 export type EventRow = {
   timestamp: number | null; category: string; severity: "critical" | "warning" | "info";

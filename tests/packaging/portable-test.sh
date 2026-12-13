@@ -8,6 +8,7 @@
 # No systemd is required. Nothing here can stop, disable, restart or modify a real service.
 set -uo pipefail
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+[[ $EUID -ne 0 ]] || { echo 'run as an unprivileged user: the installer refuses root by design' >&2; exit 2; }
 
 if [[ -z ${PORTABLE_TEST_INNER:-} ]]; then
     snap() { # read-only observation of the real unit

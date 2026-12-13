@@ -233,6 +233,19 @@ impl Isolation {
         Ok(Self(roots))
     }
 
+    /// Isolation roots on a different filesystem than the state directory. `renameat2` cannot move across filesystems,
+    /// so isolation there always fails with EXDEV (the original stays in place; only the protected copy is made).
+    pub fn cross_device_roots(&self, state: &Path) -> Vec<PathBuf> {
+        let Ok(state_dev) = fs::metadata(state).map(|md| md.dev()) else {
+            return Vec::new();
+        };
+        self.0
+            .iter()
+            .filter(|(_, dir)| dir.metadata().is_ok_and(|md| md.dev() != state_dev))
+            .map(|(path, _)| path.clone())
+            .collect()
+    }
+
     pub fn roots(&self) -> impl Iterator<Item = PathBuf> + '_ {
         self.0.iter().map(|(path, _)| path.clone())
     }
@@ -863,7 +876,9 @@ pub fn quarantine_entries(state: &Path) -> Result<Vec<QuarantineEntry>> {
             },
         });
     }
-    entries.sort_by(|a, b| a.id.cmp(&b.id));
+    // Oldest first, newest last, ties and unreadable entries by id: "the latest entry" is well defined. Selecting an
+    // entry by its position in an id-sorted list once picked the wrong EICAR entry; select by source and signature.
+    entries.sort_by(|a, b| (a.timestamp, &a.id).cmp(&(b.timestamp, &b.id)));
     Ok(entries)
 }
 
@@ -1087,6 +1102,219 @@ mod tests {
         assert!(delete(dir.path(), "../").is_err());
         delete(dir.path(), &id).unwrap();
         assert_eq!(list(dir.path()).unwrap(), ["No quarantine copies."]);
+    }
+
+    fn put(state: &Path, body: &[u8], source: &str, at: u64) -> String {
+        let mut staged = tempfile::NamedTempFile::new_in(state).unwrap();
+        staged.write_all(body).unwrap();
+        let record = Evidence {
+            timestamp_epoch: at,
+            source_display: source.into(),
+            sha256: hash(&mut &body[..]).unwrap(),
+            bytes: body.len() as u64,
+            signature: "Eicar-Test-Signature".into(),
+            scanner: "unit test".into(),
+            original: None,
+        };
+        save(state, staged, &record).unwrap().0
+    }
+
+    #[test]
+    fn listing_is_oldest_first_and_an_entry_is_selected_by_source_not_position() {
+        // Regression: a deployment script once restored/deleted the last EICAR line of an id-sorted list, which was an
+        // older test entry, not the one it had just created.
+        let state = tempfile::tempdir().unwrap();
+        let mut ids = Vec::new();
+        for (n, source) in ["/t/old-a.txt", "/t/new.com", "/t/old-b.txt"]
+            .into_iter()
+            .enumerate()
+        {
+            let at = if source.contains("new") {
+                3000
+            } else {
+                1000 + n as u64
+            };
+            ids.push((
+                put(state.path(), format!("sample-{n}").as_bytes(), source, at),
+                source,
+                at,
+            ));
+        }
+        let entries = quarantine_entries(state.path()).unwrap();
+        let times: Vec<_> = entries.iter().map(|e| e.timestamp.unwrap()).collect();
+        assert!(times.windows(2).all(|w| w[0] <= w[1]), "{times:?}");
+        assert_eq!(
+            entries.last().unwrap().source.as_deref(),
+            Some("/t/new.com")
+        );
+        let chosen = entries
+            .iter()
+            .find(|e| e.source.as_deref() == Some("/t/new.com"))
+            .unwrap();
+        assert_eq!(
+            chosen.id,
+            ids.iter().find(|i| i.1 == "/t/new.com").unwrap().0
+        );
+        // every list line carries the source so scripts can select by it
+        assert!(
+            list(state.path())
+                .unwrap()
+                .iter()
+                .filter(|l| l.contains("/t/new.com"))
+                .count()
+                == 1
+        );
+    }
+
+    #[test]
+    fn tampered_truncated_or_symlinked_entries_are_refused_and_never_deleted() {
+        let state = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let id = put(state.path(), b"payload-bytes", "/t/x", 10);
+        let sample = entry_path(state.path(), &id).unwrap().join("sample");
+        // truncated copy
+        let original = fs::read(&sample).unwrap();
+        fs::write(&sample, &original[..4]).unwrap();
+        assert!(restore(state.path(), &id, &out.path().join("r1")).is_err());
+        assert!(delete(state.path(), &id).is_err());
+        assert!(
+            entry_path(state.path(), &id).unwrap().exists(),
+            "failed delete keeps the entry"
+        );
+        assert!(!out.path().join("r1").exists(), "no partial restore target");
+        // sample replaced by a symlink to another file
+        fs::remove_file(&sample).unwrap();
+        let elsewhere = out.path().join("elsewhere");
+        fs::write(&elsewhere, &original).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &sample).unwrap();
+        assert!(restore(state.path(), &id, &out.path().join("r2")).is_err());
+        assert!(delete(state.path(), &id).is_err());
+        assert_eq!(
+            fs::read(&elsewhere).unwrap(),
+            original,
+            "the symlink target is untouched"
+        );
+        // the intact entry still restores after repair
+        fs::remove_file(&sample).unwrap();
+        fs::write(&sample, &original).unwrap();
+        // correct bytes but a group/world-readable mode are still refused: the member must be private
+        assert!(restore(state.path(), &id, &out.path().join("r3")).is_err());
+        fs::set_permissions(&sample, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        restore(state.path(), &id, &out.path().join("r3")).unwrap();
+        assert_eq!(fs::read(out.path().join("r3")).unwrap(), original);
+    }
+
+    #[test]
+    fn a_save_interrupted_by_a_crash_leaves_a_listed_unusable_entry_not_a_silent_failure() {
+        let state = tempfile::tempdir().unwrap();
+        let good = put(state.path(), b"ok-bytes", "/t/good", 5);
+        let vault = vault(state.path()).unwrap();
+        // simulate SIGKILL during save: an entry directory with no sample, and one with a metadata-only record
+        for (name, files) in [
+            ("q-crashEMPTY", &[][..]),
+            ("q-crashMETA", &["metadata.json"][..]),
+        ] {
+            let dir = vault.join(name);
+            fs::create_dir(&dir).unwrap();
+            fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+            for f in files {
+                fs::write(dir.join(f), "{}").unwrap();
+                fs::set_permissions(
+                    dir.join(f),
+                    std::os::unix::fs::PermissionsExt::from_mode(0o600),
+                )
+                .unwrap();
+            }
+        }
+        let entries = quarantine_entries(state.path()).unwrap();
+        assert_eq!(entries.len(), 3);
+        let broken: Vec<_> = entries
+            .iter()
+            .filter(|e| e.disposition == "unreadable quarantine metadata")
+            .collect();
+        assert_eq!(broken.len(), 2, "crash leftovers are shown as unreadable");
+        let out = tempfile::tempdir().unwrap();
+        for e in &broken {
+            assert!(restore(state.path(), &e.id, &out.path().join("x")).is_err());
+            assert!(delete(state.path(), &e.id).is_err());
+        }
+        assert_eq!(
+            fs::read_dir(out.path()).unwrap().count(),
+            0,
+            "nothing was restored"
+        );
+        assert!(
+            restore(state.path(), &good, &out.path().join("good")).is_ok(),
+            "other entries stay usable"
+        );
+    }
+
+    #[test]
+    fn restore_refuses_unsafe_destinations() {
+        let state = tempfile::tempdir().unwrap();
+        let id = put(state.path(), b"abc", "/t/y", 10);
+        let shared = tempfile::tempdir().unwrap();
+        fs::set_permissions(
+            shared.path(),
+            std::os::unix::fs::PermissionsExt::from_mode(0o777),
+        )
+        .unwrap();
+        assert!(
+            restore(state.path(), &id, &shared.path().join("f")).is_err(),
+            "world-writable directory"
+        );
+        assert!(
+            restore(state.path(), &id, &state.path().join("inside")).is_err(),
+            "inside SENTINEL state"
+        );
+        let target = tempfile::tempdir().unwrap();
+        let link_dir = target.path().join("link");
+        std::os::unix::fs::symlink(state.path(), &link_dir).unwrap();
+        assert!(
+            restore(state.path(), &id, &link_dir.join("via-symlink")).is_err(),
+            "symlinked parent into state"
+        );
+        assert!(restore(state.path(), &id, Path::new("/")).is_err());
+        assert!(
+            restore(state.path(), "../etc", &target.path().join("z")).is_err(),
+            "traversal id"
+        );
+        assert_eq!(quarantine_entries(state.path()).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn isolation_roots_on_another_filesystem_are_reported_before_they_silently_fail() {
+        if host::uid() == 0 || !Path::new("/dev/shm").is_dir() {
+            return;
+        }
+        let home = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let watch = home.path().join("Downloads");
+        host::private_dir(&watch).unwrap();
+        let same = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(home.path())
+            .unwrap();
+        let scope =
+            Isolation::validate(same.path(), std::slice::from_ref(&watch), home.path()).unwrap();
+        assert!(scope.cross_device_roots(same.path()).is_empty());
+        // state on /dev/shm (a different mount) while the watched directory stays on the home filesystem
+        let shm = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in("/dev/shm")
+            .unwrap();
+        let other =
+            Isolation::validate(shm.path(), std::slice::from_ref(&watch), home.path()).unwrap();
+        let home_dev = fs::metadata(&watch).unwrap().dev();
+        let shm_dev = fs::metadata(shm.path()).unwrap().dev();
+        if home_dev != shm_dev {
+            assert_eq!(
+                other.cross_device_roots(shm.path()),
+                [fs::canonicalize(&watch).unwrap()]
+            );
+        }
     }
 
     #[test]
